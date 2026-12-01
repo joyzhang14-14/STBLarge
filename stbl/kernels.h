@@ -430,6 +430,9 @@ void stbl_pf_xsum_dn(const void *mats, int nmats, int max_cols, int rows, int k,
                      cudaStream_t st);
 void stbl_pf_xsum_items(const int *cnt, int ne);
 void stbl_pf_xsum_report(cudaStream_t st);
+// The tensor-core GEMM's grid order (STBL_PF_XSUM_ORDER: 0 row tiles fastest, the default; 1 column tiles fastest): set 0 / 1 sets it
+// (benchmarks), returns it.
+int stbl_pf_xsum_order(int set);
 
 #ifdef __cplusplus
 }

@@ -12,8 +12,14 @@
 // The tensor cores give S exactly (three s8 MMAs, one per 8-bit limb of X, in int32: |S| < 2^31); S = n' 2^v with
 // |n'| <= B, so i2f(S) is exact and i2f(S) * (t / 2) is the tree's value; times the block's E8M0 scale and added in block
 // order, as the tree does. B depends on the inputs only: the quantization flags a (position, block) with B > 2^24, an
-// input that is not finite, or a block it cannot write as integers, and for those (and for a scale that is not finite)
-// the GEMM computes the tree's own arithmetic for the block. So the outputs are the tree GEMM's whatever the inputs.
+// input that is not finite, or a block it cannot write as integers, and for those the GEMM takes the tree's own arithmetic
+// for the block (tree_block: k_pf_tree2's FMT 2 instruction for instruction), computed for a stage of the tile up front
+// (the stage's flagged blocks' inputs come into shared memory with the rest of the stage; the CTA computes their values for
+// the tile's rows, then the block-order sums take them where the block's value goes), so the tensor-core loop never runs a
+// tree itself. A scale that is not finite needs nothing apart: the exact value times it is the tree's value times it (equal
+// finite values, or zero of either sign: times inf the same default NaN, times a finite scale a zero that the sum, which
+// starts at +0 and is never -0, absorbs). A stage with more than kFix flagged blocks redoes its tile on the first
+// version's path (tree_block in the loop). So the outputs are the tree GEMM's whatever the inputs.
 // STBL_PF_XSUM=1: on. =2 (check): the tree GEMMs run as before and give the outputs; the new path runs beside them into
 // scratch and every value is compared (the inputs' quantization, gate / up, the SwiGLU's quantization, down), the counts in
 // the line printed at the end of each pass.
@@ -39,7 +45,8 @@ struct XsState {
     int mode = -1;
     int8_t *in_l = nullptr, *mid_l = nullptr;  // limbs: [N][3][dim] (the routed experts' input, by position), [pairs][3][inter]
     float *in_t = nullptr, *mid_t = nullptr;   // t / 2 per block (negative: the block goes to the tree)
-    unsigned long long *cnt = nullptr;         // [0] input blocks flagged, [1] mid blocks flagged, [2] xq differ, [3] gate / up, [4] mid, [5] down
+    unsigned long long *cnt = nullptr;         // [0] input blocks flagged, [1] mid blocks flagged, [2] xq differ, [3] gate / up, [4] mid, [5] down;
+                                               // [8..10] gate / up, [11..13] down: stages with flagged blocks, those blocks, tiles redone (XsArgs::st)
     float *xq_s = nullptr, *gu_s = nullptr, *mid_s = nullptr;  // =2: scratch
     uint16_t *eo_s = nullptr;
     const void *g = nullptr, *u = nullptr;     // =2: the prefill's gate / up outputs, redirected to gu_s
@@ -48,6 +55,7 @@ struct XsState {
     long long in_blocks = 0, mid_blocks = 0, items = 0, npairs = 0, passes = 0;
     long long hist[2049] = {};  // expert items by their positions (pairs)
     bool warned = false;
+    int order = 0;  // the GEMM's grid: 0 row tiles fastest, 1 column tiles fastest (STBL_PF_XSUM_ORDER; stbl_pf_xsum_order)
 } g_xs;
 
 __device__ __forceinline__ bool finite32(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; }
@@ -158,13 +166,13 @@ __device__ __forceinline__ void cp_wait() {
 }
 
 // The tree GEMM's arithmetic for one block of one row and one column (k_pf_tree2, FMT 2): codes (16 bytes), the input's 32
-// values, the block's scale.
-__device__ __noinline__ float tree_block(const uint8_t *codes, const float *x, float sc) {
+// values, the block's scale; tab: the E2M1 values (kFp4, or its copy in shared memory: the same values).
+__device__ __noinline__ float tree_block(const uint8_t *codes, const float *x, float sc, const float *tab) {
     float wf[32], p[16];
 #pragma unroll
     for (int q = 0; q < 16; q++) {
         const uint32_t b = codes[q];
-        wf[2 * q] = kFp4[b & 15], wf[2 * q + 1] = kFp4[b >> 4];
+        wf[2 * q] = tab[b & 15], wf[2 * q + 1] = tab[b >> 4];
     }
 #pragma unroll
     for (int i = 0; i < 16; i++) p[i] = __fmaf_rn(x[i], wf[i], __fmul_rn(x[i + 16], wf[i + 16]));
@@ -186,35 +194,55 @@ struct XsOut {
 
 constexpr int kBM = 128, kBN = 64, kKB = 4;
 constexpr int kWP = 64 + 16, kLP = 128 + 16;
-constexpr int kOffS = kBM * kWP, kOffL = kOffS + kBM * 4, kOffT = kOffL + kBN * 3 * kLP, kStage = kOffT + kBN * 16;
-constexpr int kSmem = 2 * kStage;
+constexpr int kFix = 8;  // a stage's flagged (column, block)s whose tree values the CTA computes up front (more: the tile is redone, INL)
+// A stage (two in flight): codes, scales, limbs, t / 2 [column][block], the flagged blocks' inputs [kFix][32], each (column, block)'s
+// slot, each slot's block, the slots taken. Then, once: the stage's tree values [kFix][kBM], the E2M1 table.
+constexpr int kOffS = kBM * kWP, kOffL = kOffS + kBM * 4, kOffT = kOffL + kBN * 3 * kLP, kOffX = kOffT + kBN * 16, kOffI = kOffX + kFix * 128,
+              kOffK = kOffI + kBN * kKB, kOffC = kOffK + 16, kStage = kOffC + 16;
+constexpr int kOffF = 2 * kStage, kOffP = kOffF + kFix * kBM * 4, kSmem = kOffP + 64;
 
-// CTA: 128 rows x 64 columns of one matrix (grid x: row tiles, the fastest, so a column tile's inputs stay in L2 while the
-// matrix's row tiles pass over them); 8 warps, each 32 x 32 (2 x 4 m16n8 tiles); per stage 4 blocks (K = 128) of weights,
-// scales, limbs and t / 2 through shared memory, two stages (cp.async). Per block: three MMAs (limbs), S in int32, then the
-// tree's value (above); the block sums added in block order. Needs rows % 128 == 0, k % 128 == 0, 16-byte aligned codes and
-// limbs, 4-byte aligned scales.
-template <bool OBF>
-__global__ void __launch_bounds__(256, 1) k_xs_gemm(const PfMat *mats, int rows, int k, int ldx, int ldy, int round_out, const float *xbase,
-                                                     const int8_t *L, const float *th, XsOut out) {
+struct XsArgs {
+    const PfMat *mats;
+    int rows, k, ldx, ldy, order;
+    const float *xbase, *th;
+    const int8_t *L;
+    unsigned long long *st;  // [0] stages with flagged blocks, [1] those blocks (per CTA), [2] tiles redone (gate / up; down: [3..5])
+    XsOut out;
+};
+
+// A CTA's tile: rows r0 .. r0 + 127 of matrix z, columns c0 .. c0 + 63; 8 warps, each 32 x 32 (2 x 4 m16n8 tiles); per stage 4 blocks
+// (K = 128) of weights, scales, limbs and t / 2 through shared memory, two stages in flight (cp.async). Per block: three MMAs (limbs), S in
+// int32, then the block's value (file head); the values added in block order. Needs rows % 128 == 0, k % 128 == 0, 16-byte aligned codes,
+// limbs and inputs, 4-byte aligned scales.
+// INL = false (the tensor-core path): t / 2 of a stage comes into a register a stage before the stage is loaded, so the load knows the
+//   flagged (column, block)s (t / 2 < 0): each takes a slot (kFix at most) and its 32 inputs come with the stage. Once the stage is in, the
+//   CTA computes tree_block (codes, inputs and table from shared memory) of every slot for the tile's 128 rows; a flagged block's value is
+//   that. A stage with more than kFix: returns false (nothing written; the caller redoes the tile with INL = true).
+// INL = true (the first version's path): a flagged block, or a scale that is not finite, computes tree_block in the loop (inputs from
+//   global memory).
+template <bool OBF, bool INL>
+__device__ __forceinline__ bool xs_tile(const XsArgs &a, int rt, int ct, int z) {
     extern __shared__ __align__(16) uint8_t sm[];
-    pdl_wait();
-    const PfMat &M = mats[blockIdx.z];
-    const int c0 = blockIdx.y * kBN;
-    if (c0 >= M.n) return;
-    const int r0 = blockIdx.x * kBM, nblk = k / 32;
-    const size_t xoff = (size_t)(M.x - xbase) / (size_t)ldx;  // the matrix's first input row
+    const PfMat &M = a.mats[z];
+    const int c0 = ct * kBN, r0 = rt * kBM, nblk = a.k / 32, nst = nblk / kKB;
+    const size_t xoff = (size_t)(M.x - a.xbase) / (size_t)a.ldx;  // the matrix's first input row
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
     const int wm = warp & 3, wn = warp >> 2;
     float acc[2][4][4];
 #pragma unroll
-    for (int a = 0; a < 2; a++)
+    for (int i = 0; i < 2; i++)
 #pragma unroll
-        for (int b = 0; b < 4; b++)
+        for (int j = 0; j < 4; j++)
 #pragma unroll
-            for (int i = 0; i < 4; i++) acc[a][b][i] = 0.f;
+            for (int q = 0; q < 4; q++) acc[i][j][q] = 0.f;
     auto in_row = [&](int c) { return (size_t)(M.xi ? M.xi[c] : c); };  // the column's row of x (from M.x)
-    auto load = [&](int kb0, int buf) {
+    // INL = false: this thread's (column, block) of every stage (column e / 4, block e % 4) and its t / 2
+    const int e = threadIdx.x, ecl = e >> 2, ekb = e & 3;
+    const size_t erow = INL ? 0 : (xoff + in_row(min(c0 + ecl, M.n - 1))) * nblk + ekb;
+    float *fx = (float *)(sm + kOffF);
+    const float *fp4 = (const float *)(sm + kOffP);
+    auto load = [&](int s, int buf, float tv) {
+        const int kb0 = s * kKB;
         uint8_t *base = sm + buf * kStage;
         for (int i = threadIdx.x; i < kBM * 4; i += 256) {
             const int r = i >> 2, q = i & 3;
@@ -224,24 +252,65 @@ __global__ void __launch_bounds__(256, 1) k_xs_gemm(const PfMat *mats, int rows,
         for (int i = threadIdx.x; i < kBN * 24; i += 256) {
             const int cl = i / 24, rem = i % 24, l = rem >> 3, q = rem & 7;
             const size_t row = xoff + in_row(min(c0 + cl, M.n - 1));
-            cp16(base + kOffL + (cl * 3 + l) * kLP + q * 16, L + row * 3 * k + (size_t)l * k + (size_t)kb0 * 32 + q * 16);
+            cp16(base + kOffL + (cl * 3 + l) * kLP + q * 16, a.L + row * 3 * a.k + (size_t)l * a.k + (size_t)kb0 * 32 + q * 16);
         }
-        for (int i = threadIdx.x; i < kBN; i += 256) {
-            const size_t row = xoff + in_row(min(c0 + i, M.n - 1));
-            cp16(base + kOffT + i * 16, th + row * nblk + kb0);
+        if constexpr (INL) {
+            for (int i = threadIdx.x; i < kBN; i += 256) {
+                const size_t row = xoff + in_row(min(c0 + i, M.n - 1));
+                cp16(base + kOffT + i * 16, a.th + row * nblk + kb0);
+            }
+        } else {
+            if (c0 + ecl >= M.n) tv = 0.f;  // a column past the matrix's (a copy of its last, never written): no slot, the exact path
+            ((float *)(base + kOffT))[e] = tv;  // column e / 4, block e % 4: the layout above
+            if (tv < 0.f) {
+                const int j = atomicAdd((int *)(base + kOffC), 1);
+                if (j < kFix) {
+                    base[kOffI + e] = (uint8_t)j, base[kOffK + j] = (uint8_t)ekb;
+                    const float *x = M.x + in_row(min(c0 + ecl, M.n - 1)) * a.ldx + (size_t)(kb0 + ekb) * 32;
+                    for (int q = 0; q < 8; q++) cp16(base + kOffX + j * 128 + q * 16, x + q * 4);
+                }
+            }
         }
         cp_commit();
     };
-    load(0, 0);
-    for (int kb0 = 0, buf = 0; kb0 < nblk; kb0 += kKB, buf ^= 1) {
-        if (kb0 + kKB < nblk) {
-            load(kb0 + kKB, buf ^ 1);
+    float tn = 0.f;  // t / 2 of the stage after the one being loaded
+    if constexpr (!INL) {
+        if (threadIdx.x < 16) ((float *)(sm + kOffP))[threadIdx.x] = kFp4[threadIdx.x];
+        if (threadIdx.x == 0) *(int *)(sm + kOffC) = 0, *(int *)(sm + kStage + kOffC) = 0;
+        __syncthreads();
+        load(0, 0, a.th[erow]);
+        if (nst > 1) tn = a.th[erow + kKB];
+    } else {
+        load(0, 0, 0.f);
+    }
+    for (int s = 0, buf = 0; s < nst; s++, buf ^= 1) {
+        const int kb0 = s * kKB;
+        if (s + 1 < nst) {
+            load(s + 1, buf ^ 1, tn);
+            if (!INL && s + 2 < nst) tn = a.th[erow + (size_t)(s + 2) * kKB];
             cp_wait<1>();
         } else {
             cp_wait<0>();
         }
         __syncthreads();
-        const uint8_t *base = sm + buf * kStage;
+        uint8_t *base = sm + buf * kStage;
+        if constexpr (!INL) {
+            const int nf = *(const int *)(base + kOffC);
+            if (nf > kFix) {  // more flagged blocks than slots: the caller redoes the tile on the first version's path
+                cp_wait<0>();
+                __syncthreads();
+                if (threadIdx.x == 0) atomicAdd(a.st + (OBF ? 5 : 2), 1ull);
+                return false;
+            }
+            if (nf) {  // the slots' tree values for the tile's rows (k_pf_tree2's arithmetic; codes, inputs and table from shared memory)
+                for (int i = threadIdx.x; i < nf * kBM; i += 256) {
+                    const int j = i / kBM, rl = i % kBM, kbl = base[kOffK + j];
+                    fx[i] = tree_block(base + rl * kWP + kbl * 16, (const float *)(base + kOffX + j * 128), e8m0(base[kOffS + rl * 4 + kbl]), fp4);
+                }
+                if (threadIdx.x == 0) atomicAdd(a.st + (OBF ? 3 : 0), 1ull), atomicAdd(a.st + (OBF ? 4 : 1), (unsigned long long)nf);
+                __syncthreads();
+            }
+        }
 #pragma unroll 1
         for (int kbl = 0; kbl < kKB; kbl++) {
             uint32_t A[2][4];
@@ -275,25 +344,36 @@ __global__ void __launch_bounds__(256, 1) k_xs_gemm(const PfMat *mats, int rows,
 #pragma unroll
                     for (int i = 0; i < 4; i++) {
                         const float tv = (i & 1) ? th1 : th0, sc = ws[mt][i >> 1];
+                        const int cl = cb + 2 * t + (i & 1), rl = wm * 32 + mt * 16 + g + (i >> 1) * 8;
                         float f;
-                        if (tv < 0.f || !finite32(sc)) {  // the tree's arithmetic (rare: flagged inputs, a scale not finite)
-                            const int col = c0 + cb + 2 * t + (i & 1), rl = wm * 32 + mt * 16 + g + (i >> 1) * 8;
-                            f = col < M.n ? tree_block(base + rl * kWP + kbl * 16, M.x + in_row(col) * ldx + (size_t)(kb0 + kbl) * 32, sc) : 0.f;
+                        if constexpr (INL) {
+                            if (tv < 0.f || !finite32(sc)) {  // the tree's arithmetic in the loop (the first version's path)
+                                const int col = c0 + cl;
+                                f = col < M.n ? tree_block(base + rl * kWP + kbl * 16, M.x + in_row(col) * a.ldx + (size_t)(kb0 + kbl) * 32, sc, kFp4) : 0.f;
+                            } else {
+                                const int S = c[0][i] + c[1][i] * 256 + c[2][i] * 65536;
+                                f = __fmul_rn(__fmul_rn(__int2float_rn(S), tv), sc);
+                            }
                         } else {
-                            const int S = c[0][i] + c[1][i] * 256 + c[2][i] * 65536;
-                            f = __fmul_rn(__fmul_rn(__int2float_rn(S), tv), sc);
+                            if (tv < 0.f) {  // flagged: the tree's value, computed for this stage above
+                                f = fx[base[kOffI + cl * kKB + kbl] * kBM + rl];
+                            } else {
+                                const int S = c[0][i] + c[1][i] * 256 + c[2][i] * 65536;
+                                f = __fmul_rn(__fmul_rn(__int2float_rn(S), tv), sc);
+                            }
                         }
                         acc[mt][nt][i] = __fadd_rn(acc[mt][nt][i], f);
                     }
                 }
             }
         }
+        if (!INL && threadIdx.x == 0) *(int *)(base + kOffC) = 0;  // this buffer's slots start again (everyone read the count before)
         __syncthreads();
     }
     char *y = (char *)M.y;
-    if (out.mode == 1) {
-        if ((const char *)M.y >= out.b0 && (const char *)M.y < out.b0 + out.span) y = out.a0 + ((const char *)M.y - out.b0);
-        else if ((const char *)M.y >= out.b1 && (const char *)M.y < out.b1 + out.span) y = out.a1 + ((const char *)M.y - out.b1);
+    if (a.out.mode == 1) {
+        if ((const char *)M.y >= a.out.b0 && (const char *)M.y < a.out.b0 + a.out.span) y = a.out.a0 + ((const char *)M.y - a.out.b0);
+        else if ((const char *)M.y >= a.out.b1 && (const char *)M.y < a.out.b1 + a.out.span) y = a.out.a1 + ((const char *)M.y - a.out.b1);
     }
 #pragma unroll
     for (int mt = 0; mt < 2; mt++)
@@ -303,12 +383,26 @@ __global__ void __launch_bounds__(256, 1) k_xs_gemm(const PfMat *mats, int rows,
             for (int i = 0; i < 4; i++) {
                 const int row = r0 + wm * 32 + mt * 16 + g + (i >> 1) * 8, col = c0 + wn * 32 + nt * 8 + 2 * t + (i & 1);
                 if (col >= M.n) continue;
-                const float v = round_out ? bf16r(acc[mt][nt][i]) : acc[mt][nt][i];
-                const size_t at = (out.mode == 2 ? xoff + col : (size_t)(M.yi ? M.yi[col] : col)) * ldy + row;
-                char *yy = out.mode == 2 ? out.a2 : y;
+                const float v = bf16r(acc[mt][nt][i]);
+                const size_t at = (a.out.mode == 2 ? xoff + col : (size_t)(M.yi ? M.yi[col] : col)) * a.ldy + row;
+                char *yy = a.out.mode == 2 ? a.out.a2 : y;
                 if (OBF) ((__nv_bfloat16 *)yy)[at] = __float2bfloat16_rn(v);
                 else ((float *)yy)[at] = v;
             }
+    return true;
+}
+template <bool OBF>
+__device__ __noinline__ void xs_tile_tree(XsArgs a, int rt, int ct, int z) {
+    xs_tile<OBF, true>(a, rt, ct, z);
+}
+// grid z: the matrix; x / y: row tiles and column tiles (a.order 0: row tiles fastest, so a column tile's inputs stay in L2 while the
+// matrix's row tiles pass over them; 1: column tiles fastest).
+template <bool OBF>
+__global__ void __launch_bounds__(256, 1) k_xs_gemm(XsArgs a) {
+    pdl_wait();
+    const int rt = a.order ? blockIdx.y : blockIdx.x, ct = a.order ? blockIdx.x : blockIdx.y, z = blockIdx.z;
+    if (ct * kBN >= a.mats[z].n) return;
+    if (!xs_tile<OBF, false>(a, rt, ct, z)) xs_tile_tree<OBF>(a, rt, ct, z);
 }
 
 // =2: values of a (rows of cols, contiguous) that differ bit for bit from b's (row bi ? bi[r] : r), counted.
@@ -331,18 +425,27 @@ void cmp(const void *a, const void *b, const int *bi, long rows, int cols, int e
     const long n = rows * cols;
     launch(k_xs_cmp, (unsigned)std::min<long>(GRID(n, 256), 4096), 256, 0, st, a, b, bi, rows, cols, esz, cnt);
 }
-bool gemm_ok(int rows, int k) { return rows % kBM == 0 && k % (32 * kKB) == 0 && (size_t)stbl_pf_mat_bytes() == sizeof(PfMat); }
+// The GEMM's shared memory (kSmem): granted once; not granted (a device with less): the tree GEMM runs (stbl_pf_tree), with a line.
+bool smem_ok() {
+    static int ok = -1;
+    if (ok < 0) {
+        ok = cudaFuncSetAttribute(k_xs_gemm<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem) == cudaSuccess &&
+             cudaFuncSetAttribute(k_xs_gemm<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem) == cudaSuccess;
+        if (!ok) {
+            cudaGetLastError();
+            fprintf(stderr, "stbl: xsum: the tensor-core GEMM's %d bytes of shared memory were not granted; the tree GEMM runs\n", kSmem);
+        }
+    }
+    return ok;
+}
+bool gemm_ok(int rows, int k) { return rows % kBM == 0 && k % (32 * kKB) == 0 && (size_t)stbl_pf_mat_bytes() == sizeof(PfMat) && smem_ok(); }
 void gemm(const void *mats, int nmats, int max_cols, int rows, int k, int ldx, int ldy, int obf, const float *xbase, const int8_t *L, const float *th,
           const XsOut &out, cudaStream_t st) {
-    static bool attr = false;
-    if (!attr) {
-        cudaFuncSetAttribute(k_xs_gemm<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem);
-        cudaFuncSetAttribute(k_xs_gemm<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem);
-        attr = true;
-    }
-    const dim3 grid(rows / kBM, GRID(max_cols, kBN), nmats);
-    if (obf) launch(k_xs_gemm<true>, grid, 256, kSmem, st, (const PfMat *)mats, rows, k, ldx, ldy, 1, xbase, L, th, out);
-    else launch(k_xs_gemm<false>, grid, 256, kSmem, st, (const PfMat *)mats, rows, k, ldx, ldy, 1, xbase, L, th, out);
+    const int ord = g_xs.order;
+    const dim3 grid = ord ? dim3(GRID(max_cols, kBN), rows / kBM, nmats) : dim3(rows / kBM, GRID(max_cols, kBN), nmats);
+    const XsArgs a = {(const PfMat *)mats, rows, k, ldx, ldy, ord, xbase, th, L, g_xs.cnt + 8, out};
+    if (obf) launch(k_xs_gemm<true>, grid, 256, kSmem, st, a);
+    else launch(k_xs_gemm<false>, grid, 256, kSmem, st, a);
 }
 size_t up256(size_t b) { return (b + 255) & ~(size_t)255; }
 
@@ -355,8 +458,17 @@ int stbl_pf_xsum_mode(void) {
         const char *e = getenv("STBL_PF_XSUM");
         const int v = e && e[0] ? atoi(e) : 0;
         g_xs.mode = v == 1 || v == 2 ? v : 0;
+        const char *o = getenv("STBL_PF_XSUM_ORDER");
+        g_xs.order = o && atoi(o) == 1 ? 1 : 0;
     }
     return g_xs.mode;
+}
+
+// The GEMM's grid order (0 row tiles fastest, the default; 1 column tiles fastest): set >= 0 sets it (benchmarks); returns it.
+int stbl_pf_xsum_order(int set) {
+    stbl_pf_xsum_mode();
+    if (set == 0 || set == 1) g_xs.order = set;
+    return g_xs.order;
 }
 
 size_t stbl_pf_xsum_bytes(int N, int S, int pairs, int dim, int inter) {
@@ -452,7 +564,7 @@ void stbl_pf_xsum_items(const int *cnt, int ne) {
 // The pass's line (stderr), then the counts start again.
 void stbl_pf_xsum_report(cudaStream_t st) {
     XsState &x = g_xs;
-    unsigned long long c[6] = {};
+    unsigned long long c[14] = {};
     if (x.cnt) {
         cudaMemcpyAsync(c, x.cnt, sizeof c, cudaMemcpyDeviceToHost, st);
         cudaStreamSynchronize(st);
@@ -479,6 +591,8 @@ void stbl_pf_xsum_report(cudaStream_t st) {
             x.mid_blocks ? 100.0 * c[1] / x.mid_blocks : 0.0, x.items, x.npairs, p50, p90, mx, w[0] * pp, w[1] * pp, w[2] * pp, w[3] * pp, w[4] * pp);
     if (x.mode == 2) fprintf(stderr, "; check: inputs %llu differ, gate/up %llu, SwiGLU quantization %llu, down %llu", c[2], c[3], c[4], c[5]);
     fprintf(stderr, "\n");
+    fprintf(stderr, "stbl: xsum tree blocks: pass %lld: gate/up %llu stages computed %llu blocks up front, %llu tiles redone in the loop; "
+            "down %llu stages computed %llu blocks up front, %llu tiles redone in the loop (order %d)\n", x.passes, c[8], c[9], c[10], c[11], c[12], c[13], x.order);
     x.in_blocks = x.mid_blocks = x.items = x.npairs = 0;
     for (auto &h : x.hist) h = 0;
 }

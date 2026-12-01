@@ -37,7 +37,8 @@
 // STBL_PF_XSUM=1 (default 0: off; DeepSeek-V4.1's routed experts): their GEMMs on the tensor cores as exact 32-value block sums
 // (ops/prefill_xsum.cu), every output bit for bit the tree GEMM's (blocks whose inputs could make the tree round take the tree's
 // arithmetic); the inputs' limbs take about 16 KB per position and 7 KB per pair row more of the borrowed memory. =2: both run,
-// compared; a line per pass gives the counts (and the expert items' sizes).
+// compared; a line per pass gives the counts (and the expert items' sizes). STBL_PF_XSUM_ORDER=1: the GEMM's grid with column tiles
+// fastest (default 0: row tiles fastest).
 // STBL_PF_DUMP=FILE appends the residual stream (hc x dim fp32) of every position after every layer, layer by layer.
 // Included by model.cu inside its anonymous namespace (after forward()), which this file closes for PfState and reopens.
 
