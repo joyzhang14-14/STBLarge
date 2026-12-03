@@ -34,6 +34,9 @@ def resolve(model, revision=None):
     repos = [v["repo"] for v in model_registry.MODELS.values()]
     offline = os.environ.get("HF_HUB_OFFLINE", "").upper() in ("1", "ON", "YES", "TRUE")
     try:
+        if model not in repos:  # another repo: its config.json says whether it runs here, before its weights are fetched
+            from huggingface_hub import hf_hub_download
+            model_registry.model_type(os.path.dirname(hf_hub_download(model, "config.json", revision=revision)))
         try:
             have = snapshot_download(model, revision=revision, local_files_only=True)
         except (errors.LocalEntryNotFoundError, errors.HFValidationError):
@@ -62,6 +65,8 @@ def resolve(model, revision=None):
                    + ("HF_HUB_OFFLINE is set" if offline else "Hugging Face cannot be reached (check the network)"))
             if model not in repos:
                 why += f"; it is also not one of the models here ({', '.join(repos)}): check the name"
+        elif isinstance(e, errors.EntryNotFoundError):
+            why = "has no config.json on Hugging Face: it is not a model this engine runs"
         else:
             why = f"could not be fetched from Hugging Face ({type(e).__name__}: {(str(e).strip().splitlines() or [''])[0]})"
         sys.exit(f"stblarge: {model} {why}")

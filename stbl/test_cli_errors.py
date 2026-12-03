@@ -39,6 +39,12 @@ def snapshot_download(repo_id, revision=None, local_files_only=False, **kw):
         return d
     raise {"notfound": errors.RepositoryNotFoundError, "gated": errors.GatedRepoError,
            "revision": errors.RevisionNotFoundError}[mode]("from the stand-in Hub")
+def hf_hub_download(repo_id, filename, revision=None, **kw):
+    mode = os.environ.get("STUB_HF", "")
+    if mode == "download":
+        return os.path.join(os.environ["STUB_HF_DIR"], filename)
+    raise {"notfound": errors.RepositoryNotFoundError, "gated": errors.GatedRepoError,
+           "revision": errors.RevisionNotFoundError}[mode]("from the stand-in Hub")
 '''
 STUB_ERRORS = '''
 class HfHubHTTPError(OSError): pass
@@ -214,6 +220,10 @@ def main():
     other = model_dir("Llama", "llama")
     case("other: run DIR of an unsupported model", ["run", other], has=[r"has no chat format here; supported"])
     case("other: convert DIR of an unsupported model", ["convert", other], has=[r"has no chat format here; supported"])
+    case("other: run REPO of an unsupported model: said before its weights are fetched", ["run", "someone/llama"], stub="download",
+         env={"STUB_HF_DIR": other}, has=[r"has no chat format here; supported"], lacks=[r"fetching"])
+    case("other: serve REPO of a supported model under another name: fetched", ["serve", "someone/ds-copy", "--port", str(port)],
+         stub="download", env={"STUB_HF_DIR": ds_dir}, has=[r"fetching someone/ds-copy from Hugging Face \(all of its weights", r"port is in use"])
     case("other: run --reserve -1", ["run", ds_dir, "--reserve", "-1"], has=[r"is not a number of GiB >= 0"])
     case("other: unknown command", ["chat"], has=[r"no command .chat.", r"stblarge serve"])
     sock.close()
