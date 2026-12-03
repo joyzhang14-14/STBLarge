@@ -78,6 +78,10 @@ stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 - `--no-warm`: 启动时不读回上次运行的专家缓存。
 - `--revision REV`、`--state-dir DIR`: 同上。
 
-## 其他机器
+## DGX Spark 之外
 
-引擎目前只支持单台 NVIDIA DGX Spark。作者很乐意和有其他机器的人合作，把这套方法用到别的机器上，有意者请联系 joyzhang144@gmail.com。
+由于经费有限，引擎目前只在一台 NVIDIA DGX Spark 上开发和测试过。我很乐意和有其他机器的人合作，把这套方法用到别的机器上。联系方式：joyzhang144@gmail.com，或 Discord 用户 `joyzhang14`。
+
+## 许可证
+
+STBLarge 以 [GNU Affero 通用公共许可证第 3 版](LICENSE)（AGPL-3.0）发布。商业合作请联系 joyzhang144@gmail.com。

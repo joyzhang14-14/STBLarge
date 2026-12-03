@@ -78,6 +78,10 @@ stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 - `--no-warm`: do not reload the expert cache of the last run at start.
 - `--revision REV`, `--state-dir DIR`: as above.
 
-## Other machines
+## Beyond the DGX Spark
 
-The engine currently supports a single NVIDIA DGX Spark. The author is glad to work with people who have other machines to bring this method to them. Contact: joyzhang144@gmail.com
+Due to limited funding, I have so far developed and tested the engine on only one NVIDIA DGX Spark. If you have other machines, I would be glad to work with you to bring this method to them. Contact: joyzhang144@gmail.com, or `joyzhang14` on Discord.
+
+## License
+
+STBLarge is licensed under the [GNU Affero General Public License v3.0](LICENSE). For commercial partnerships, please contact joyzhang144@gmail.com.
