@@ -55,7 +55,7 @@ stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-做副本约 13 分钟，占 234 GB；转换时盘上要有约 340 GB 空闲。
+做副本约 13 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
 
 **GLM-5.3-Flash**（下载 328 GB）
 
@@ -64,7 +64,7 @@ stblarge convert zai-org/GLM-5.3-Flash
 stblarge run zai-org/GLM-5.3-Flash
 ```
 
-做副本约 32 分钟，做完占 266 GB；转换时盘上要有约 630 GB 空闲，其中 257 GB 是中间副本，做完可以删掉，`stblarge convert` 结束时会列出它的路径。
+做副本约 32 分钟，做完占 266 GB；转换时盘上要有约 625 GB 空闲，其中 257 GB 是中间副本，做完可以删掉，`stblarge convert` 结束时会列出它的路径。
 
 副本放在模型文件旁边：用仓库名时在 Hugging Face 缓存里它的快照旁边（换一个版本要另做一份），用本地目录时在该目录旁边。`stblarge convert` 可以重复运行：已经做好的副本会跳过；中途停下后再跑，大的副本接着做，几 GB 的小副本重做。`stblarge run` 和 `stblarge serve` 启动时如果缺副本，会提示缺哪一份、该运行哪条命令；不做副本也能运行，只是更慢。
 

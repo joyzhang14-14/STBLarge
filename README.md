@@ -55,7 +55,7 @@ stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-The copies take about 13 minutes and 234 GB; the conversion needs about 340 GB of free space.
+The copies take about 13 minutes and 234 GB; the conversion needs about 335 GB of free space.
 
 **GLM-5.3-Flash** (328 GB download)
 
@@ -64,7 +64,7 @@ stblarge convert zai-org/GLM-5.3-Flash
 stblarge run zai-org/GLM-5.3-Flash
 ```
 
-The copies take about 32 minutes and 266 GB. The conversion needs about 630 GB of free space: 257 GB of that is an intermediate copy that can be deleted afterwards, and `stblarge convert` prints its path when it finishes.
+The copies take about 32 minutes and 266 GB. The conversion needs about 625 GB of free space: 257 GB of that is an intermediate copy that can be deleted afterwards, and `stblarge convert` prints its path when it finishes.
 
 The copies are kept beside the model's files: in the Hugging Face cache beside its snapshot when the model is named by its repo (another revision needs its own copies), beside the directory when it is named by a directory. `stblarge convert` can be run again: copies already made are skipped, and after a stop the large copies go on from where they stopped while the small ones (a few GB) are made again. If a copy is missing, `stblarge run` and `stblarge serve` say which one and the command that makes it; the model still runs, more slowly.
 

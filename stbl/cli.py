@@ -373,7 +373,10 @@ def convert_model(argv):
         return say(f"{a.model} needs no copies: {again('run', a.model, a.revision)} reads its checkpoint as is")
     if t:  # a repo id: what the copies will need, before a download
         need, made = space_gb(model_registry.MODELS[t]["convert"])
-        say(f"{a.model}: its copies take about {made:.0f} GB beside the download and need about {need:.0f} GB free while they are made")
+        temp = sum(s["gb"] for s in model_registry.MODELS[t]["convert"] if s.get("until"))  # intermediate copies, deletable afterwards
+        say(f"{a.model}: its copies take about {made - temp:.0f} GB beside the download"
+            + (f" (and an intermediate copy of about {temp:.0f} GB that can be deleted afterwards)" if temp else "")
+            + f" and need about {need:.0f} GB free while they are made")
     path, _ = resolve(a.model, a.revision)
     import run
     t = model_registry.model_type(run.use_model(path))  # a directory without config.json: the same hint as run and serve
