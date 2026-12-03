@@ -23,6 +23,10 @@
 // STBL_PF_XSUM=1: on. =2 (check): the tree GEMMs run as before and give the outputs; the new path runs beside them into
 // scratch and every value is compared (the inputs' quantization, gate / up, the SwiGLU's quantization, down), the counts in
 // the line printed at the end of each pass.
+// A launch whose widest expert item has at most kNarrow positions (a quarter of the GEMM's column tile) goes to the tree GEMM
+// whole, =1 and =2 alike (=2 then compares only the launches =1 gives the new path): there both GEMMs read each weight tile
+// once, and the tile's other columns would be copies of the last one. Either way a launch takes one of the two paths, whose
+// outputs are the same bit for bit. DeepSeek-V4.1-Flash's recipe sets STBL_PF_XSUM=1 when it is not set (stbl_pf_ds_defaults).
 #include "ops/common.cuh"
 
 #include <stdio.h>
@@ -56,6 +60,7 @@ struct XsState {
     long long hist[2049] = {};  // expert items by their positions (pairs)
     bool warned = false;
     int order = 0;  // the GEMM's grid: 0 row tiles fastest, 1 column tiles fastest (STBL_PF_XSUM_ORDER; stbl_pf_xsum_order)
+    long long launches[2] = {}, narrow[2] = {};  // gate / up, down: GEMM launches of the pass, those given to the tree GEMM by kNarrow
 } g_xs;
 
 __device__ __forceinline__ bool finite32(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; }
@@ -195,6 +200,7 @@ struct XsOut {
 constexpr int kBM = 128, kBN = 64, kKB = 4;
 constexpr int kWP = 64 + 16, kLP = 128 + 16;
 constexpr int kFix = 8;  // a stage's flagged (column, block)s whose tree values the CTA computes up front (more: the tile is redone, INL)
+constexpr int kNarrow = kBN / 4;  // a launch whose widest item has at most this many positions: the tree GEMM (file head)
 // A stage (two in flight): codes, scales, limbs, t / 2 [column][block], the flagged blocks' inputs [kFix][32], each (column, block)'s
 // slot, each slot's block, the slots taken. Then, once: the stage's tree values [kFix][kBM], the E2M1 table.
 constexpr int kOffS = kBM * kWP, kOffL = kOffS + kBM * 4, kOffT = kOffL + kBN * 3 * kLP, kOffX = kOffT + kBN * 16, kOffI = kOffX + kFix * 128,
@@ -511,10 +517,13 @@ void stbl_pf_xsum_in(float *xq, const float *xn, int j0, int sn, int dim, cudaSt
 }
 
 // Gate and up of a group (the tree GEMM's records mats, its call's shape): =1 into the records' outputs; =2 into scratch,
-// compared with the tree GEMM's (rows 0 .. q - 1 of g and u).
+// compared with the tree GEMM's (rows 0 .. q - 1 of g and u). Widest item at most kNarrow positions: the tree GEMM (file head).
 void stbl_pf_xsum_gu(const void *mats, int nmats, int max_cols, int rows, int k, int tr, const float *xq, int q, cudaStream_t st) {
     XsState &x = g_xs;
-    if (!gemm_ok(rows, k)) {
+    x.launches[0]++;
+    const bool narrow = max_cols <= kNarrow;
+    x.narrow[0] += narrow;
+    if (narrow || !gemm_ok(rows, k)) {
         if (x.mode == 1) stbl_pf_tree(mats, nmats, max_cols, 2, tr, rows, k, k, rows, 1, 0, st);
         return;
     }
@@ -539,11 +548,14 @@ void stbl_pf_xsum_mid_cmp(const float *mid, int count, cudaStream_t st) {
 }
 
 // Down of a group (records mats; inputs mid, the pairs' outputs eo rows yi): =1 into eo; =2 into scratch row by pair,
-// compared with eo's rows yi.
+// compared with eo's rows yi. Widest item at most kNarrow positions: the tree GEMM (file head).
 void stbl_pf_xsum_dn(const void *mats, int nmats, int max_cols, int rows, int k, int tr, const float *mid, const int *yi, int q, void *eo,
                      cudaStream_t st) {
     XsState &x = g_xs;
-    if (!gemm_ok(rows, k)) {
+    x.launches[1]++;
+    const bool narrow = max_cols <= kNarrow;
+    x.narrow[1] += narrow;
+    if (narrow || !gemm_ok(rows, k)) {
         if (x.mode == 1) stbl_pf_tree(mats, nmats, max_cols, 2, tr, rows, k, k, rows, 1, 1, st);
         return;
     }
@@ -593,8 +605,30 @@ void stbl_pf_xsum_report(cudaStream_t st) {
     fprintf(stderr, "\n");
     fprintf(stderr, "stbl: xsum tree blocks: pass %lld: gate/up %llu stages computed %llu blocks up front, %llu tiles redone in the loop; "
             "down %llu stages computed %llu blocks up front, %llu tiles redone in the loop (order %d)\n", x.passes, c[8], c[9], c[10], c[11], c[12], c[13], x.order);
+    fprintf(stderr, "stbl: xsum narrow launches: pass %lld: gate/up %lld of %lld, down %lld of %lld to the tree GEMM (widest item at most %d positions)\n",
+            x.passes, x.narrow[0], x.launches[0], x.narrow[1], x.launches[1], kNarrow);
     x.in_blocks = x.mid_blocks = x.items = x.npairs = 0;
     for (auto &h : x.hist) h = 0;
+    x.launches[0] = x.launches[1] = x.narrow[0] = x.narrow[1] = 0;
+}
+
+// DeepSeek-V4.1-Flash's recipe defaults (DsRecipe::load at kConfig): STBL_PF_XSUM not set (or empty) -> 1, STBL_PF_STRIDED not set
+// (or empty) -> 2, each written into the environment and into its switch (prefill_strided.cu read its variable when the library
+// was loaded), with a line on stderr; a value set is used as is, with no line.
+void stbl_pf_ds_defaults(void) {
+    const char *e = getenv("STBL_PF_XSUM");
+    if (!e || !e[0]) {
+        setenv("STBL_PF_XSUM", "1", 1);
+        stbl_pf_xsum_mode();  // the grid order, read once with the mode
+        g_xs.mode = 1;
+        fprintf(stderr, "stbl: STBL_PF_XSUM: 1 (DeepSeek-V4.1-Flash's recipe default, not set; a value set is used as is)\n");
+    }
+    const char *s = getenv("STBL_PF_STRIDED");
+    if (!s || !s[0]) {
+        setenv("STBL_PF_STRIDED", "2", 1);
+        stbl_pf_strided_mode(2);
+        fprintf(stderr, "stbl: STBL_PF_STRIDED: 2 (DeepSeek-V4.1-Flash's recipe default, not set; a value set is used as is)\n");
+    }
 }
 
 }  // extern "C"

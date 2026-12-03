@@ -239,6 +239,7 @@ void DsRecipe::load(stbl_model *m, const CkptMeta &g, LoadStep step) {
     switch (step) {
     case LoadStep::kConfig:
         ds_config(m, g);
+        stbl_pf_ds_defaults();  // the prefill's STBL_PF_XSUM=1 and STBL_PF_STRIDED=2 unless set (ops/prefill_xsum.cu)
         break;
     case LoadStep::kWeights:
         ds_weights(m, g);

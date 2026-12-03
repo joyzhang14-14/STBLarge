@@ -433,6 +433,9 @@ void stbl_pf_xsum_report(cudaStream_t st);
 // The tensor-core GEMM's grid order (STBL_PF_XSUM_ORDER: 0 row tiles fastest, the default; 1 column tiles fastest): set 0 / 1 sets it
 // (benchmarks), returns it.
 int stbl_pf_xsum_order(int set);
+// DeepSeek-V4.1-Flash's recipe defaults (ops/prefill_xsum.cu; DsRecipe::load at kConfig): STBL_PF_XSUM=1 and STBL_PF_STRIDED=2
+// when not set (into the environment and both switches, a line each); a value set is used as is.
+void stbl_pf_ds_defaults(void);
 
 #ifdef __cplusplus
 }
