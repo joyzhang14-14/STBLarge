@@ -25,7 +25,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Models several times larger than the memory, on one NVIDIA DGX Spark.</sub></p>
+<p align="center"><sub>Models several times larger than the memory.</sub></p>
 
 ## Use it
 

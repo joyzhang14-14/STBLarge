@@ -25,7 +25,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>在一台 NVIDIA DGX Spark 上，运行比机器内存大好几倍的模型。</sub></p>
+<p align="center"><sub>运行比机器内存大好几倍的模型。</sub></p>
 
 ## 用法
 
