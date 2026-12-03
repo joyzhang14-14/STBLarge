@@ -66,11 +66,11 @@ stblarge run zai-org/GLM-5.3-Flash
 
 The copies take about 32 minutes and 266 GB. The conversion needs about 630 GB of free space: 257 GB of that is an intermediate copy that can be deleted afterwards, and `stblarge convert` prints its path when it finishes.
 
-`stblarge convert` can be run again: copies already made are skipped, and a conversion that was stopped goes on from where it stopped. If a copy is missing, `stblarge run` and `stblarge serve` say which one and the command that makes it; the model still runs, more slowly.
+The copies are kept beside the model's files: in the Hugging Face cache beside its snapshot when the model is named by its repo (another revision needs its own copies), beside the directory when it is named by a directory. `stblarge convert` can be run again: copies already made are skipped, and after a stop the large copies go on from where they stopped while the small ones (a few GB) are made again. If a copy is missing, `stblarge run` and `stblarge serve` say which one and the command that makes it; the model still runs, more slowly.
 
 ### `stblarge run`
 
-- `-p, --prompt TEXT`: one prompt; the answer is printed and the command exits. Without it you get a chat.
+- `-p, --prompt TEXT`: one prompt; the answer is printed and the command exits. Without it you get a chat (`/quit` or Ctrl+D ends it).
 - `-n, --max-tokens N`: tokens per answer at most (default 4096).
 - `--system TEXT`: system prompt.
 - `--think`: thinking mode; the reasoning is printed too.

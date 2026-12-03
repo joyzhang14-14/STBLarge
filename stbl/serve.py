@@ -41,6 +41,7 @@ The port opens before the model loads: until then every endpoint answers 503 "Lo
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -823,7 +824,12 @@ def main():
     reserve = apply_reserve(a.reserve, a.mode, a.ctx, "agent")
     os.environ.setdefault("STBL_CACHE_RESERVE_GIB", str(a.session_budget_gib))  # the saved sessions live in host memory
     Handler.api_key = a.api_key
-    httpd = ThreadingHTTPServer((a.host, a.port), Handler)
+    try:  # before the load: a port in use costs no memory
+        httpd = ThreadingHTTPServer((a.host, a.port), Handler)
+    except OSError as e:
+        sys.exit(f"stblarge serve: cannot listen on {a.host}:{a.port}: " + (
+            "the port is in use (by another server, perhaps another stblarge serve); pick another with --port N"
+            if e.errno == errno.EADDRINUSE else (e.strerror or str(e))))
     httpd.daemon_threads = True
     stop = threading.Event()
 

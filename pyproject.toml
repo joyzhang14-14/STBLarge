@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stblarge"
 version = "0.1.0"
-description = "DeepSeek-V4.1-Flash-1017 at full precision on one DGX Spark, routed experts streamed from SSD"
+description = "An SSD-streaming inference engine: DeepSeek-V4.1-Flash-1017, Hy4-flash and GLM-5.3-Flash with their original weights on one DGX Spark"
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
 requires-python = ">=3.12"

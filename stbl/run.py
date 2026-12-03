@@ -42,11 +42,11 @@ def use_model(path):
     global CKPT
     CKPT = os.path.expanduser(path)
     if not os.path.isfile(os.path.join(CKPT, "config.json")):
-        repo = model_registry.MODELS[model_registry.DEFAULT]["repo"]
-        sys.exit(f"no official checkpoint in {CKPT} (config.json missing). Download it (README, Quick start):\n"
-                 f"  hf download {repo}\n"
-                 f"and give the repo id or the directory: stblarge serve {repo} (or DIR), "
-                 "--model DIR or STBL_OFFICIAL=DIR")
+        name = os.path.basename(os.path.abspath(CKPT))  # a model's own directory name names its repo
+        repos = [v["repo"] for v in model_registry.MODELS.values() if os.path.basename(os.path.expanduser(v["dir"])) == name]
+        repos = repos or [v["repo"] for v in model_registry.MODELS.values()]
+        sys.exit(f"stblarge: no model in {CKPT} (config.json missing): give the directory that holds it, or its Hugging Face repo "
+                 f"id ({' or '.join(repos)}), which is downloaded if needed (README, \"Use it\")")
     return CKPT
 
 

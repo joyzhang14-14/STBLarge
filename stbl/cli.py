@@ -29,11 +29,42 @@ def resolve(model, revision=None):
     path = os.path.expanduser(model)
     if os.path.isdir(path) or model.startswith((".", "/", "~")) or model.count("/") != 1:
         return path, None
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import errors, snapshot_download
     import model_registry
-    size = next((v["download"] for v in model_registry.MODELS.values() if v["repo"] == model), "all of its weights")
-    print(f"stblarge: fetching {model} from Hugging Face ({size} the first time; a rerun resumes)", file=sys.stderr, flush=True)
-    return snapshot_download(model, revision=revision), model
+    repos = [v["repo"] for v in model_registry.MODELS.values()]
+    offline = os.environ.get("HF_HUB_OFFLINE", "").upper() in ("1", "ON", "YES", "TRUE")
+    try:
+        try:
+            have = snapshot_download(model, revision=revision, local_files_only=True)
+        except (errors.LocalEntryNotFoundError, errors.HFValidationError):
+            have = None
+        if have:
+            print(f"stblarge: using the local copy of {model} at {have}", file=sys.stderr, flush=True)
+        elif not offline:
+            size = next((v["download"] for v in model_registry.MODELS.values() if v["repo"] == model), "all of its weights")
+            print(f"stblarge: fetching {model} from Hugging Face ({size} the first time; a rerun resumes)", file=sys.stderr, flush=True)
+        return snapshot_download(model, revision=revision), model
+    except KeyboardInterrupt:
+        print(f"\nstblarge: stopped (Ctrl+C); the same command again resumes the download of {model}", file=sys.stderr)
+        sys.exit(130)
+    except Exception as e:  # noqa: BLE001  (huggingface_hub's errors, said in one line)
+        if isinstance(e, errors.HFValidationError):
+            why = "is neither a directory here nor a valid Hugging Face repo id"
+        elif isinstance(e, errors.GatedRepoError):
+            why = "is a gated repo on Hugging Face: ask for access on its page and log in (hf auth login)"
+        elif isinstance(e, errors.RepositoryNotFoundError):
+            why = "is not a repo on Hugging Face (check the name)"
+        elif isinstance(e, errors.RevisionNotFoundError):
+            why = f"has no revision {revision!r} on Hugging Face"
+        elif isinstance(e, errors.LocalEntryNotFoundError):
+            part = isinstance(e, getattr(errors, "IncompleteSnapshotError", ()))  # a download that stopped part of the way
+            why = (f"is {'only partly' if part else 'not'} in the local Hugging Face cache, and "
+                   + ("HF_HUB_OFFLINE is set" if offline else "Hugging Face cannot be reached (check the network)"))
+            if model not in repos:
+                why += f"; it is also not one of the models here ({', '.join(repos)}): check the name"
+        else:
+            why = f"could not be fetched from Hugging Face ({type(e).__name__}: {(str(e).strip().splitlines() or [''])[0]})"
+        sys.exit(f"stblarge: {model} {why}")
 
 
 def serve(argv):
@@ -41,12 +72,14 @@ def serve(argv):
     ap.add_argument("model", nargs="?")
     ap.add_argument("--revision")
     a, rest = ap.parse_known_args(argv)
-    if "-h" in rest or "--help" in rest:
-        print("usage: stblarge serve [MODEL] [--revision REV] [the serve.py options below]\n")
-    path, name = resolve(a.model, a.revision)
-    if not ("-h" in rest or "--help" in rest) and os.path.isfile(os.path.join(path, "config.json")):
-        warn_copies(path, a.model, a.revision)
     import serve as srv
+    if "-h" in rest or "--help" in rest:  # before resolve: no download, no load
+        print("usage: stblarge serve [MODEL] [--revision REV] [the serve.py options below]\n")
+        sys.argv = ["stblarge serve", *rest]
+        return srv.main()
+    path, name = resolve(a.model, a.revision)
+    if os.path.isfile(os.path.join(path, "config.json")):
+        warn_copies(path, a.model, a.revision)
     sys.argv = ["stblarge serve", "--model", path, *(["--served-model-name", name] if name else []), *rest]
     srv.main()
 
@@ -68,7 +101,8 @@ def convert(kind, argv):
     a = ap.parse_args(argv)
     path, _ = resolve(a.model)
     import model_registry
-    t = model_registry.model_type(path)
+    import run
+    t = model_registry.model_type(run.use_model(path))
     pats = model_registry.MODELS[t].get("expert_tensors")
     if not pats:
         raise SystemExit(f"{prog}: {t} declares no expert_tensors in its model.json")
@@ -341,7 +375,8 @@ def convert_model(argv):
         need, made = space_gb(model_registry.MODELS[t]["convert"])
         say(f"{a.model}: its copies take about {made:.0f} GB beside the download and need about {need:.0f} GB free while they are made")
     path, _ = resolve(a.model, a.revision)
-    t = model_registry.model_type(path)
+    import run
+    t = model_registry.model_type(run.use_model(path))  # a directory without config.json: the same hint as run and serve
     steps = model_registry.MODELS[t].get("convert")
     if not steps:
         return say(f"{t} needs no copies: {again('run', a.model, a.revision)} reads its checkpoint as is")
@@ -403,7 +438,8 @@ def convert_model(argv):
                         "(or delete it) and run it again: this copy is then made from the start")
                 sys.exit(rc or 1)
     except KeyboardInterrupt:
-        say(f"stopped (Ctrl+C). Running {again('convert', a.model, a.revision)} again goes on from where it stopped")
+        say(f"stopped (Ctrl+C). Running {again('convert', a.model, a.revision)} again goes on: the large copies from where they "
+            "stopped, the small ones (a few GB) from the start")
         sys.exit(130)
     shown = set()
     for s, st, _ in copies_state(ckpt, steps):
@@ -424,9 +460,15 @@ def main():
     cmds = {"serve": serve, "run": chat, "convert": convert_model, "f12-convert": lambda a: convert("f12", a), "ent-convert": lambda a: convert("ent", a),
             "entx-convert": entx_convert}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
+        if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help"):
+            print(f"stblarge: no command {sys.argv[1]!r}: the commands are run, serve and convert", file=sys.stderr)
         print(__doc__.strip())
         sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 2)
-    cmds[sys.argv[1]](sys.argv[2:])
+    try:
+        cmds[sys.argv[1]](sys.argv[2:])
+    except KeyboardInterrupt:  # Ctrl+C outside the places that say more (a chat, a load): no traceback
+        print(file=sys.stderr)
+        sys.exit(130)
 
 
 if __name__ == "__main__":
