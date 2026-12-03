@@ -55,7 +55,7 @@ stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-做副本约 13 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
+做副本约 4 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
 
 **GLM-5.3-Flash**（下载 328 GB）
 

@@ -55,7 +55,7 @@ stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-The copies take about 13 minutes and 234 GB; the conversion needs about 335 GB of free space.
+The copies take about 4 minutes and 234 GB; the conversion needs about 335 GB of free space.
 
 **GLM-5.3-Flash** (328 GB download)
 
