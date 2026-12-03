@@ -413,6 +413,23 @@ void stbl_pf_embed(float *h, const void *table, const int *tokens, int dim, int 
 // measurement only: e4m3 block sums by MMA and by the tree; FP8 MMA (mma 1) or FP32 FMA throughput.
 void stbl_pf_mma_blocksum(float *mma, float *tree, const void *a, const void *b, int tiles, cudaStream_t st);
 void stbl_pf_rate(float *out, int mma, int blocks, int iters, cudaStream_t st);
+// STBL_PF_XSUM (ops/prefill_xsum.cu; default 0: off): the layer-wise prefill's routed-expert GEMMs of MXFP4 weights on the
+// tensor cores, every output bit for bit the tree GEMM's (=2: both run, the new path into scratch, compared). The mode (read
+// once); the device bytes its buffers take in a prefill of passes of N positions (sub-chunks of S, `pairs` pair rows) and
+// their place (base null: counting); the inputs' quantization of rows j0.. (with its limbs), gate / up of a group, the
+// SwiGLU output's quantization and its =2 comparison, down of a group (the tree GEMM's records and shape; tr for a fallback to
+// the tree GEMM when the shape is not one the GEMM takes); a group's expert items; the pass's line on stderr.
+int stbl_pf_xsum_mode(void);
+size_t stbl_pf_xsum_bytes(int N, int S, int pairs, int dim, int inter);
+void stbl_pf_xsum_bufs(void *base, int N, int S, int pairs, int dim, int inter, const float *g, const float *u);
+void stbl_pf_xsum_in(float *xq, const float *xn, int j0, int sn, int dim, cudaStream_t st);
+void stbl_pf_xsum_gu(const void *mats, int nmats, int max_cols, int rows, int k, int tr, const float *xq, int q, cudaStream_t st);
+void stbl_pf_xsum_mid(float *mid, int count, cudaStream_t st);
+void stbl_pf_xsum_mid_cmp(const float *mid, int count, cudaStream_t st);
+void stbl_pf_xsum_dn(const void *mats, int nmats, int max_cols, int rows, int k, int tr, const float *mid, const int *yi, int q, void *eo,
+                     cudaStream_t st);
+void stbl_pf_xsum_items(const int *cnt, int ne);
+void stbl_pf_xsum_report(cudaStream_t st);
 
 #ifdef __cplusplus
 }

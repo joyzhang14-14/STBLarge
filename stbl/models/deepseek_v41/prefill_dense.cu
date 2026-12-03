@@ -38,6 +38,8 @@ void DsRecipe::pf_alloc(stbl_model *m, PfState &p, PfAlloc &a) {
         d.cpicks = a.devi((size_t)64 * ds_of(c)->cand_blocks);
     }
     d.mh = a.dev((size_t)128 * std::max<size_t>(ds_of(m)->dc.targets.size(), 1) * c.dim);
+    if (stbl_pf_xsum_mode())  // STBL_PF_XSUM: its buffers (ops/prefill_xsum.cu) in the prefill's borrowed memory
+        stbl_pf_xsum_bufs(a.raw(stbl_pf_xsum_bytes((int)N, (int)S, p.pairs_cap, c.dim, c.inter)), (int)N, (int)S, p.pairs_cap, c.dim, c.inter, p.g, p.u);
 }
 
 // The pass's start: the tokens' Engram history and rows (read in the background, first engram layer first, positions in
@@ -224,7 +226,9 @@ void DsRecipe::pf_shared(stbl_model *m, PfState &p, int il, int j0, int sn) {
     DsPf &d = ds_of(m)->pf;
     const Layer &l = m->L[il];
     float *xq = p.xq + (size_t)j0 * c.dim;
-    stbl_act_quant_fp8_to(xq, p.xn, sn * c.dim, m->st);
+    const int xm = stbl_pf_xsum_mode();  // STBL_PF_XSUM: =1 the same quantization, with the limbs; =2 both, compared
+    if (xm != 1) stbl_act_quant_fp8_to(xq, p.xn, sn * c.dim, m->st);
+    if (xm) stbl_pf_xsum_in(xq, p.xn, j0, sn, c.dim, m->st);
     pf_linear(m, p, l.sh_w1, d.moe_g_s, xq, sn, true, true);
     pf_linear(m, p, l.sh_w3, d.moe_u_s, xq, sn, true, true);
     stbl_swiglu(d.moe_mid_s, d.moe_g_s, d.moe_u_s, 1.f, c.swiglu_limit, sn * c.inter, m->st);
@@ -276,6 +280,7 @@ void DsRecipe::pf_final(stbl_model *m, PfState &p, int j) {
 // The Engram reads are over (ok: a failed one throws here).
 void DsRecipe::pf_end(stbl_model *m, PfState &p, bool ok) {
     DsPf &d = ds_of(m)->pf;
+    if (stbl_pf_xsum_mode()) stbl_pf_xsum_report(m->st);  // STBL_PF_XSUM: the pass's line
     if (!d.eng_read.valid()) return;
     if (ok) return d.eng_read.get();
     try {
@@ -301,10 +306,17 @@ void ds_expert_batch(stbl_model *m, PfState &p, const ExpertLayout &xs, const Ex
         gu.push_back(x);
     }
     const void *mg = pf_mats(m, p, gu);
-    const int fmt = 2;
-    stbl_pf_tree(mg, (int)gu.size(), b.widest, fmt, p.tr, c.inter, c.dim, c.dim, c.inter, 1, 0, st);
+    const int fmt = 2, xm = stbl_pf_xsum_mode();  // STBL_PF_XSUM: =1 the GEMMs on the tensor cores (the same outputs); =2 both, compared
+    if (xm != 1) stbl_pf_tree(mg, (int)gu.size(), b.widest, fmt, p.tr, c.inter, c.dim, c.dim, c.inter, 1, 0, st);
+    if (xm) stbl_pf_xsum_gu(mg, (int)gu.size(), b.widest, c.inter, c.dim, p.tr, p.xq, b.q, st);
     stbl_pf_swiglu(p.mid, p.g, p.u, p.wts, limit, c.inter, b.q, st);
-    stbl_act_quant_fp8(p.mid, b.q * c.inter, st);
+    if (xm) stbl_pf_xsum_mid(p.mid, b.q * c.inter, st);
+    if (xm != 1) stbl_act_quant_fp8(p.mid, b.q * c.inter, st);
+    if (xm == 2) stbl_pf_xsum_mid_cmp(p.mid, b.q * c.inter, st);
     const void *md = pf_mats(m, p, dn);
-    stbl_pf_tree(md, (int)dn.size(), b.widest, fmt, p.tr, c.dim, c.inter, c.inter, c.dim, 1, 1, st);
+    if (xm != 1) stbl_pf_tree(md, (int)dn.size(), b.widest, fmt, p.tr, c.dim, c.inter, c.inter, c.dim, 1, 1, st);
+    if (xm) {
+        stbl_pf_xsum_dn(md, (int)dn.size(), b.widest, c.dim, c.inter, p.tr, p.mid, p.yi, b.q, p.eo, st);
+        stbl_pf_xsum_items(b.cnt, b.ne);
+    }
 }

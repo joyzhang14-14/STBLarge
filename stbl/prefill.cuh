@@ -34,6 +34,10 @@
 // STBL_PF_PAR=T (default 8; 1: one thread): the host's top-k routing of a layer's positions (and of the next layer's guess)
 // on T threads, in passes of at least 256 positions (the same lists).
 // STBL_PF_TIMING=1 prints a per-stage breakdown (syncs the stream).
+// STBL_PF_XSUM=1 (default 0: off; DeepSeek-V4.1's routed experts): their GEMMs on the tensor cores as exact 32-value block sums
+// (ops/prefill_xsum.cu), every output bit for bit the tree GEMM's (blocks whose inputs could make the tree round take the tree's
+// arithmetic); the inputs' limbs take about 16 KB per position and 7 KB per pair row more of the borrowed memory. =2: both run,
+// compared; a line per pass gives the counts (and the expert items' sizes).
 // STBL_PF_DUMP=FILE appends the residual stream (hc x dim fp32) of every position after every layer, layer by layer.
 // Included by model.cu inside its anonymous namespace (after forward()), which this file closes for PfState and reopens.
 
