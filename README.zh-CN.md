@@ -8,9 +8,9 @@
   </picture>
 </p>
 
-<p align="center"><b>压缩模型，也压缩了它的质量。</b></p>
+<p align="center"><b>先进的 SSD 串流推理引擎。</b></p>
 
-<p align="center">STBLarge 致力于把机器硬件性能通过各种工程手段和创新拉满，<br>与此同时不伤害输出质量。</p>
+<p align="center">STBLarge 把机器榨干。SSD 在读的时候，GPU 提前想下一步；<br>GPU 在算的时候，SSD 提前读下一步。为的就是不让任何东西闲着。</p>
 
 <p align="center">
   <a href="https://arxiv.org/abs/ARXIV_ID"><img src="https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg" alt="arXiv"></a>

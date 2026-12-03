@@ -8,9 +8,9 @@
   </picture>
 </p>
 
-<p align="center"><b>Compressing a model compresses its quality.</b></p>
+<p align="center"><b>An advanced SSD-streaming inference engine.</b></p>
 
-<p align="center">STBLarge pushes the hardware of the machine as far as engineering and innovation can take it,<br>without hurting the quality of the output.</p>
+<p align="center">STBLarge squeezes the machine dry. While the SSD reads, the GPU thinks ahead.<br>While the GPU computes, the SSD reads ahead. Built to leave nothing idle.</p>
 
 <p align="center">
   <a href="https://arxiv.org/abs/ARXIV_ID"><img src="https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg" alt="arXiv"></a>
