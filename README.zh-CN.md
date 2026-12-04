@@ -8,7 +8,7 @@
   </picture>
 </p>
 
-<p align="center"><b>先进的 SSD 串流推理引擎，消除等盘时间，把机器性能拉到极限。</b></p>
+<p align="center"><b>SSD 串流推理引擎，消除等盘时间，把机器性能拉到极限。</b></p>
 
 <p align="center">
   <a href="https://arxiv.org/abs/ARXIV_ID"><img src="https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg" alt="arXiv"></a>
@@ -22,8 +22,6 @@
     <img src=".github/assets/speed.zh-CN.png" alt="三个模型在一台 DGX Spark 上每个样本的速度与平均" width="880">
   </picture>
 </p>
-
-<p align="center"><sub>运行比机器内存大好几倍的模型。</sub></p>
 
 ## 用法
 
