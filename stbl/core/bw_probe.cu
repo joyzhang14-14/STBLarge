@@ -60,23 +60,32 @@ void bw_probe(stbl_model *m) {
     };
     if (mode == 2) {  // the light record: each buffer once
         double b = 0, t = 0, sb = 0, st = 0, *o = m->bw_state;
+        int nt = 0, nf = 0, nz = 0;  // timed reads; failed (-1); no longer than the launch cost
+        auto timed = [&](const void *p, size_t bytes) {
+            const double us = stbl_bw_read_us(p, bytes, flush, fb, blocks, 1, m->st);
+            nt++, nf += us < 0, nz += us >= 0 && us <= base;
+            return us - base;
+        };
         buddy_gib(o);
         for (const auto &[p, bytes] : g_up_list)
             if (bytes >= (size_t)1 << 20) {  // a first read, then the timed one: the first GPU touch of fresh memory is slower
                 stbl_bw_read_us(p, bytes / 16 * 16, flush, fb, blocks, 1, m->st);
-                b += bytes / 16 * 16, t += stbl_bw_read_us(p, bytes / 16 * 16, flush, fb, blocks, 1, m->st) - base;
+                b += bytes / 16 * 16, t += timed(p, bytes / 16 * 16);
             }
         std::mt19937 rng(1);
         for (int i = 0; i < 8 && m->ec.mem && m->ec.slots; i++) {
             const size_t bytes = m->ec.slot_bytes / 16 * 16;
             const uint8_t *p = m->ec.mem + (size_t)(rng() % (uint32_t)m->ec.slots) * m->ec.slot_bytes;
             stbl_bw_read_us(p, bytes, flush, fb, blocks, 1, m->st);
-            sb += bytes, st += stbl_bw_read_us(p, bytes, flush, fb, blocks, 1, m->st) - base;
+            sb += bytes, st += timed(p, bytes);
         }
         o[3] = b / 1e9, o[4] = t > 0 ? b / t / 1e3 : 0, o[5] = st > 0 ? sb / st / 1e3 : 0;
         m->bw_measured = true;
         fprintf(stderr, "stbl: bw state: free GiB in blocks < 16 MiB %.1f, 16 MiB %.1f, 32 MiB %.1f; resident %.2f GB read at %.1f GB/s; "
                 "8 cache slots %.1f GB/s\n", o[0], o[1], o[2], o[3], o[4], o[5]);
+        if (base < 0 || nf || nz)  // a rate of 0 above: the reads failed or the launch cost came out longer than a read
+            fprintf(stderr, "stbl: bw probe check: launch cost %.2f us; of %d timed reads %d failed, %d no longer than the launch cost\n", base,
+                    nt, nf, nz);
         CK(cudaFree(flush));
         return;
     }
