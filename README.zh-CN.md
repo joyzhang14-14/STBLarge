@@ -38,13 +38,13 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e . && make -C stb
 
 模型用 Hugging Face 仓库名或本地目录来指定。Hy4-flash 和 GLM-5.3-Flash 要先用 `stblarge convert` 做一次副本（模型还没下载时它会先下载），之后用 `stblarge run`。DeepSeek-V4.1-Flash-1017 不需要做副本。
 
-**DeepSeek-V4.1-Flash-1017**（下载 510 GB）
+**[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)**（下载 510 GB）
 
 ```bash
 stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 ```
 
-**Hy4-flash**（下载 441 GB）
+**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)**（下载 441 GB）
 
 ```bash
 stblarge convert tencent/Hy4-flash
@@ -53,7 +53,7 @@ stblarge run tencent/Hy4-flash
 
 做副本约 4 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
 
-**GLM-5.3-Flash**（下载 328 GB）
+**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)**（下载 328 GB）
 
 ```bash
 stblarge convert zai-org/GLM-5.3-Flash

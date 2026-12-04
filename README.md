@@ -38,13 +38,13 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e . && make -C stb
 
 A model is named by its Hugging Face repo or by a local directory. Hy4-flash and GLM-5.3-Flash need copies that `stblarge convert` makes once (it downloads the model first if needed); `stblarge run` then uses them. DeepSeek-V4.1-Flash-1017 needs no copies.
 
-**DeepSeek-V4.1-Flash-1017** (510 GB download)
+**[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)** (510 GB download)
 
 ```bash
 stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 ```
 
-**Hy4-flash** (441 GB download)
+**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)** (441 GB download)
 
 ```bash
 stblarge convert tencent/Hy4-flash
@@ -53,7 +53,7 @@ stblarge run tencent/Hy4-flash
 
 The copies take about 4 minutes and 234 GB; the conversion needs about 335 GB of free space.
 
-**GLM-5.3-Flash** (328 GB download)
+**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)** (328 GB download)
 
 ```bash
 stblarge convert zai-org/GLM-5.3-Flash
