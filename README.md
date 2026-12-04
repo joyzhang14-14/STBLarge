@@ -94,8 +94,12 @@ The copies are kept beside the model's files: in the Hugging Face cache beside i
 
 ## Beyond the DGX Spark
 
-Due to limited funding, I have so far developed and tested the engine on only one NVIDIA DGX Spark. If you have other machines, I would be glad to work with you to bring this method to them. Contact: joyzhang144@gmail.com, or `joyzhang14` on Discord.
+Due to limited funding, I have so far developed and tested the engine on only one NVIDIA DGX Spark. If you have other machines, I would be glad to work with you to bring this method to them.
 
 ## License
 
-STBLarge is licensed under the [GNU Affero General Public License v3.0](LICENSE). For commercial partnerships, please contact joyzhang144@gmail.com.
+STBLarge is licensed under the [GNU Affero General Public License v3.0](LICENSE). I am open to commercial partnerships.
+
+## Contact
+
+joyzhang144@gmail.com · Discord: `joyzhang14`
