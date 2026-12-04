@@ -136,7 +136,8 @@ def readme_checks():
     for t, v in model_registry.MODELS.items():
         gb = re.fullmatch(r"about (\d+) GB", v["download"])
         name = v["repo"].split("/")[1]
-        ok = bool(gb) and f"**{name}** ({gb[1]} GB download)" in en and f"**{name}**（下载 {gb[1]} GB）" in zh
+        named = rf"\*\*(?:\[{re.escape(name)}\]\([^)]*\)|{re.escape(name)})\*\*"  # the name, linked to its page or not
+        ok = bool(gb) and bool(re.search(named + rf" \({gb[1]} GB download\)", en)) and bool(re.search(named + rf"（下载 {gb[1]} GB）", zh))
         print(f"{'ok  ' if ok else 'FAIL'} 5 download size of {t}: model.json {v['download']!r} in both READMEs")
         if not ok:
             FAILED.append(f"5 {t}")
