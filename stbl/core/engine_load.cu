@@ -235,7 +235,17 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     m->disk_bpms = m->calib.disk_bpms();
     int moe_layers = 0;
     for (const Layer &l : m->L) moe_layers += l.kind == LayerKind::kMoE;
-    const Knobs kn = derive_knobs({moe_layers, c.experts, c.topk, (double)ckpt_expert_bytes, m->calib.disk_gbps * 1e9});
+    // STBL_KNOB_SNAP=P (default off): the switches derived from the reference D (core/calib.h) when the measured D is within P
+    // percent of it, so that a drive like the reference's gets the same whole-number switches (SPEC_CAP, PREFETCH) whatever the
+    // measuring noise; D itself (STBL_SPEC_WAIT's read estimate) is kept
+    double knob_gbps = m->calib.disk_gbps;
+    if (const char *v = getenv("STBL_KNOB_SNAP"); v && v[0] && atof(v) > 0) {
+        const bool near = fabs(knob_gbps / kRefDiskGbps - 1) * 100 <= atof(v);
+        fprintf(stderr, "stbl: STBL_KNOB_SNAP %g%%: D %.2f GB/s %s the reference %.2f: switches from %.2f\n", atof(v), knob_gbps,
+                near ? "near" : "not near", kRefDiskGbps, near ? kRefDiskGbps : knob_gbps);
+        if (near) knob_gbps = kRefDiskGbps;
+    }
+    const Knobs kn = derive_knobs({moe_layers, c.experts, c.topk, (double)ckpt_expert_bytes, knob_gbps * 1e9});
     fprintf(stderr, "stbl: switches from the model and D: SPEC_TOPK %d, HEAT_SOFT K %d, PREFETCH_VERIFY %d, PREFETCH %d, SPEC_CAP %d, "
             "EVICT_TAIL %d, EVICT_LONG tail %d (each unless set)\n", kn.spec_topk, kn.heat_soft_k, kn.pf_verify, kn.prefetch, kn.spec_cap,
             kn.evict_tail, kn.evict_long_tail);
