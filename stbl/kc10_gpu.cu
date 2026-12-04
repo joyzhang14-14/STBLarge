@@ -254,20 +254,33 @@ extern "C" int stbl_kc11_pack_host(const uint8_t *host, uint8_t *slot, const uin
     return e ? e : freed;
 }
 
-// Synchronous, used only by STBL_CACHE_CHECK after the landing event.
+// Synchronous, used only by STBL_CACHE_CHECK after the landing event, on the reader thread. Nothing in it may end the main
+// thread's CUDA graph capture (a device-wide synchronization, the legacy stream, cudaFree's implicit synchronization): the
+// read back runs on the thread's own non-blocking stream into a device buffer the thread keeps (a piece is at most 2 MiB; left
+// to the process's end). The piece has landed (its event); a slot read may fetch the aligned word on the next piece's
+// boundary, bytes the next piece's landing writes and this decode does not use. A failure is named (the first 8): the cache
+// check counts it as a difference.
 extern "C" int stbl_kc11_back(const uint8_t *slot, uint8_t *host, int rows, int k, unsigned first, unsigned bytes) {
     const auto l = kc10::layout(rows,k,false);
     P7Mat m{slot+l.codes,slot+l.base,(const uint32_t *)(slot+l.directory),nullptr,slot+l.side,(const float *)slot};
-    uint8_t *tmp = nullptr;
-    // A slot read may fetch the aligned word on the next piece boundary.
-    cudaError_t e = cudaDeviceSynchronize();
-    if (!e) e = cudaMalloc(&tmp, bytes);
-    if (!e) {
-        k_kc11_back<<<(bytes+8191)/8192,256>>>(m,tmp,k,first,bytes);
-        e = cudaGetLastError();
-        if (!e) e = cudaMemcpy(host,tmp,bytes,cudaMemcpyDeviceToHost);
-        cudaFree(tmp);
+    thread_local cudaStream_t st = nullptr;
+    thread_local uint8_t *tmp = nullptr;
+    thread_local unsigned cap = 0;
+    cudaError_t e = st ? cudaSuccess : cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking);
+    if (!e && cap < bytes) {  // (a larger piece than the buffer: a new one, the old left as it is)
+        const unsigned want = bytes > (2u << 20) ? bytes : 2u << 20;
+        e = cudaMalloc(&tmp, want);
+        cap = e ? 0 : want;
     }
+    if (!e) {
+        (void)cudaGetLastError();  // the reader may have polled a pending event (as stbl_kc11_pack)
+        k_kc11_back<<<(bytes+8191)/8192,256,0,st>>>(m,tmp,k,first,bytes);
+        e = cudaGetLastError();
+        if (!e) e = cudaMemcpyAsync(host,tmp,bytes,cudaMemcpyDeviceToHost,st);
+        if (!e) e = cudaStreamSynchronize(st);
+    }
+    static int named = 0;
+    if (e && __atomic_fetch_add(&named, 1, __ATOMIC_RELAXED) < 8) fprintf(stderr, "kc10: cache check: read back failed (%s)\n", cudaGetErrorName(e));
     return int(e);
 }
 
