@@ -170,7 +170,8 @@ def chat(argv):
     warn_copies(srv.CKPT, a.model, a.revision)
     srv.MODEL = os.path.basename(srv.CKPT.rstrip("/"))
     run.apply_reserve(a.reserve, a.mode, a.ctx)
-    os.environ.setdefault("STBL_CACHE_RESERVE_GIB", "2")
+    if a.prompt is None:  # the chat keeps its session between turns (2 GiB of host memory set aside); one prompt (-p) has no next turn
+        os.environ.setdefault("STBL_CACHE_RESERVE_GIB", "2")
     eng = srv.Engine(argparse.Namespace(lib=a.lib, ctx=a.ctx, state_dir=a.state_dir, session_budget_gib=2.0,
                                         max_prefixes=8, prefix_min=64))
     think = "thinking" if a.think else "chat"
