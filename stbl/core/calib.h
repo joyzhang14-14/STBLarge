@@ -9,6 +9,10 @@
 // engine's expert reads with their scales about 11.3. The derived switches (core/knobs.cu) and STBL_SPEC_WAIT's read
 // estimate were tuned on it.
 constexpr double kRefDiskGbps = 10.72;
+// The measuring method's version, kept in each calib.json entry ("calib_version"; an entry without it: 1). An entry of another
+// version is not used: the next load measures again and writes this one. Raised whenever a change to core/calib.cu makes
+// its numbers differ from what the earlier method measured.
+constexpr int kCalibVersion = 1;
 
 struct Calib {
     double disk_gbps = kRefDiskGbps, t0_ms = 0.35, b_dev_gbps = 240, b_host_gbps = 0, wake_us = 145;  // the reference: this Spark

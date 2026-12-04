@@ -50,7 +50,8 @@ std::string calib_key(const stbl_model *m) {
     return k;
 }
 
-// calib.json: one entry per line, "key": {"disk_gbps": .., "t0_ms": .., "b_dev_gbps": .., "b_host_gbps": .., "wake_us": ..}.
+// calib.json: one entry per line, "key": {"disk_gbps": .., "t0_ms": .., "b_dev_gbps": .., "b_host_gbps": .., "wake_us": ..,
+// "provisional": .., "calib_version": ..}; an entry of another kCalibVersion does not parse (core/calib.h).
 bool calib_parse(const std::string &line, std::string &key, Calib &c) {
     const size_t a = line.find('"'), b = a == std::string::npos ? a : line.find('"', a + 1);
     if (b == std::string::npos || line.find('{', b) == std::string::npos) return false;
@@ -61,8 +62,10 @@ bool calib_parse(const std::string &line, std::string &key, Calib &c) {
         v = strtod(line.c_str() + at + strlen(name) + 3, nullptr);
         return true;
     };
-    double prov = 0;
+    double prov = 0, ver = 1;
     if (num("provisional", prov)) c.provisional = prov != 0;  // (absent in files written before it: a settled value)
+    num("calib_version", ver);  // (absent in files written before it: version 1)
+    if (ver != kCalibVersion) return false;
     return num("disk_gbps", c.disk_gbps) && num("t0_ms", c.t0_ms) && num("b_dev_gbps", c.b_dev_gbps) &&
            num("b_host_gbps", c.b_host_gbps) && num("wake_us", c.wake_us);
 }
@@ -70,7 +73,8 @@ bool calib_parse(const std::string &line, std::string &key, Calib &c) {
 std::string calib_line(const std::string &key, const Calib &c) {
     char v[256];
     snprintf(v, sizeof v, "{\"disk_gbps\": %.3f, \"t0_ms\": %.4f, \"b_dev_gbps\": %.1f, \"b_host_gbps\": %.1f, \"wake_us\": %.1f, "
-             "\"provisional\": %d}", c.disk_gbps, c.t0_ms, c.b_dev_gbps, c.b_host_gbps, c.wake_us, c.provisional ? 1 : 0);
+             "\"provisional\": %d, \"calib_version\": %d}", c.disk_gbps, c.t0_ms, c.b_dev_gbps, c.b_host_gbps, c.wake_us, c.provisional ? 1 : 0,
+             kCalibVersion);
     return "\"" + key + "\": " + v;
 }
 
