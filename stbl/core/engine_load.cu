@@ -361,7 +361,7 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         const int k = v && v[0] ? sscanf(v, "%lf,%lf,%lf", &g, &t, &h) : 1;
         m->ev_long = k >= 1 ? (int)g : 0, m->ev_long_tail = (int)t, m->ev_long_half = h;
         if (m->ev_long > 0)
-            fprintf(stderr, "stbl: evict long: after %d positions, tail %d, half-life %g\n", m->ev_long, m->ev_long_tail, m->ev_long_half);
+            fprintf(stderr, "stbl: evict long: after %d positions, tail %d, time constant %g\n", m->ev_long, m->ev_long_tail, m->ev_long_half);
     }
     if (const char *hs = getenv("STBL_HEAT_SOFT"); hs && hs[0]) {
         m->ev_soft = atof(hs);

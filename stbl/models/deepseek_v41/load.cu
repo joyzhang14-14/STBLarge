@@ -230,7 +230,7 @@ void ds_evict_switches(stbl_model *m) {
     fprintf(stderr, "stbl: deepseek_v41: EVICT_TAIL %d, EVICT_LONG tail %d (%g x %d slots, each unless set)\n", m->ev_tail,
             m->ev_long_tail, frac, m->ec.slots);
     if (m->ev_tail > 0 && m->ev_long > 0)
-        fprintf(stderr, "stbl: evict long: after %d positions, tail %d, half-life %g\n", m->ev_long, m->ev_long_tail, m->ev_long_half);
+        fprintf(stderr, "stbl: evict long: after %d positions, tail %d, time constant %g\n", m->ev_long, m->ev_long_tail, m->ev_long_half);
 }
 
 void DsRecipe::load(stbl_model *m, const CkptMeta &g, LoadStep step) {
