@@ -100,7 +100,8 @@ bool calib_write(const std::string &path, const std::string &key, const Calib &c
         }
     }
     lines.push_back(calib_line(key, c));
-    for (size_t at = 1; (at = path.find('/', at)) != std::string::npos; at++) mkdir(path.substr(0, at).c_str(), 0755);
+    // missing directories with 0777, as mkdir -p: the umask decides (another user of a shared state directory can then clear it)
+    for (size_t at = 1; (at = path.find('/', at)) != std::string::npos; at++) mkdir(path.substr(0, at).c_str(), 0777);
     const std::string tmp = path + ".tmp." + std::to_string(getpid());
     FILE *f = fopen(tmp.c_str(), "w");
     if (!f) return false;
