@@ -1,5 +1,4 @@
-<!-- README.md 是这一页的英文版: change them together.
-     ARXIV_ID below is filled in (twice) when arXiv has announced the report. -->
+<!-- README.md 是这一页的英文版: change them together. -->
 
 <p align="center">
   <picture>
@@ -9,10 +8,6 @@
 </p>
 
 <p align="center"><b>SSD 串流推理引擎，消除等盘时间，把机器性能拉到极限。</b></p>
-
-<p align="center">
-  <a href="https://arxiv.org/abs/ARXIV_ID"><img src="https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg" alt="arXiv"></a>
-</p>
 
 <p align="center"><sub><a href="README.md">English</a>&ensp;·&ensp;<b>简体中文</b></sub></p>
 
@@ -92,7 +87,7 @@ stblarge run zai-org/GLM-5.3-Flash
 - `--no-warm`: 启动时不读回上次运行的专家缓存。
 - `--revision REV`、`--state-dir DIR`: 同上。
 
-## DGX Spark 之外
+## 单台 DGX Spark 之外
 
 由于经费有限，引擎目前只在一台 NVIDIA DGX Spark 上开发和测试过。我很乐意和有其他机器的人合作，把这套方法用到别的机器上。
 

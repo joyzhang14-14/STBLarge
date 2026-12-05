@@ -1,5 +1,4 @@
-<!-- README.zh-CN.md is this page in 简体中文: change them together.
-     ARXIV_ID below is filled in (twice) when arXiv has announced the report. -->
+<!-- README.zh-CN.md is this page in 简体中文: change them together. -->
 
 <p align="center">
   <picture>
@@ -9,10 +8,6 @@
 </p>
 
 <p align="center"><b>SSD-streaming inference engine that eliminates waiting on the disk and pushes the machine to its limit.</b></p>
-
-<p align="center">
-  <a href="https://arxiv.org/abs/ARXIV_ID"><img src="https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg" alt="arXiv"></a>
-</p>
 
 <p align="center"><sub><b>English</b>&ensp;·&ensp;<a href="README.zh-CN.md">简体中文</a></sub></p>
 
@@ -92,7 +87,7 @@ The copies are kept beside the model's files: in the Hugging Face cache beside i
 - `--no-warm`: do not reload the expert cache of the last run at start.
 - `--revision REV`, `--state-dir DIR`: as above.
 
-## Beyond the DGX Spark
+## Beyond the Single DGX Spark
 
 Due to limited funding, I have so far developed and tested the engine on only one NVIDIA DGX Spark. If you have other machines, I would be glad to work with you to bring this method to them.
 
