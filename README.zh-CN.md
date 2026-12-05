@@ -100,4 +100,5 @@ STBLarge 以 [GNU Affero 通用公共许可证第 3 版](LICENSE)（AGPL-3.0）�
 
 ## 联系
 
-joyzhang144@gmail.com · Discord：`joyzhang14`
+邮箱：joyzhang144@gmail.com<br>
+Discord：`joyzhang14`

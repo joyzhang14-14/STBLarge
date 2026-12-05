@@ -100,4 +100,5 @@ STBLarge is licensed under the [GNU Affero General Public License v3.0](LICENSE)
 
 ## Contact
 
-joyzhang144@gmail.com · Discord: `joyzhang14`
+Email: joyzhang144@gmail.com<br>
+Discord: `joyzhang14`
