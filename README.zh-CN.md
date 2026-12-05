@@ -20,18 +20,12 @@
 
 ## 用法
 
-需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。
-
-解码是贪心的。引擎每一步都取概率最高的 token，所以 `temperature` 等采样参数不能调。
+需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。解码是贪心的，`temperature` 等采样参数不能调。
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
 python3 -m venv .venv && . .venv/bin/activate && pip install -e . && make -C stbl
 ```
-
-### 三个模型
-
-模型用 Hugging Face 仓库名或本地目录来指定。Hy4-flash 和 GLM-5.3-Flash 要先用 `stblarge convert` 做一次副本（模型还没下载时它会先下载），之后用 `stblarge run`。DeepSeek-V4.1-Flash-1017 不需要做副本。
 
 **[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)**（下载 510 GB）
 
@@ -39,23 +33,30 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e . && make -C stb
 stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 ```
 
-**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)**（下载 441 GB）
+**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)**（下载 441 GB；转换只做一次，约 4 分钟，盘上要有约 335 GB 空闲）
 
 ```bash
 stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-做副本约 4 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
-
-**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)**（下载 328 GB）
+**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)**（下载 328 GB；转换只做一次，约 32 分钟，盘上要有约 625 GB 空闲）
 
 ```bash
 stblarge convert zai-org/GLM-5.3-Flash
 stblarge run zai-org/GLM-5.3-Flash
 ```
 
-做副本约 32 分钟，做完占 266 GB；转换时盘上要有约 625 GB 空闲，其中 257 GB 是中间副本，做完可以删掉，`stblarge convert` 结束时会列出它的路径。
+`stblarge run 模型` 进入对话，`stblarge serve 模型` 提供 OpenAI 与 Anthropic 接口。
+
+<details>
+<summary>细节与全部参数</summary>
+
+模型用 Hugging Face 仓库名或本地目录来指定。Hy4-flash 和 GLM-5.3-Flash 要先用 `stblarge convert` 做一次副本（模型还没下载时它会先下载），之后用 `stblarge run`。DeepSeek-V4.1-Flash-1017 不需要做副本。
+
+Hy4-flash：做副本约 4 分钟，占 234 GB；转换时盘上要有约 335 GB 空闲。
+
+GLM-5.3-Flash：做副本约 32 分钟，做完占 266 GB；转换时盘上要有约 625 GB 空闲，其中 257 GB 是中间副本，做完可以删掉，`stblarge convert` 结束时会列出它的路径。
 
 副本放在模型文件旁边：用仓库名时在 Hugging Face 缓存里它的快照旁边（换一个版本要另做一份），用本地目录时在该目录旁边。`stblarge convert` 可以重复运行：已经做好的副本会跳过；中途停下后再跑，大的副本接着做，几 GB 的小副本重做。`stblarge run` 和 `stblarge serve` 启动时如果缺副本，会提示缺哪一份、该运行哪条命令；不做副本也能运行，只是更慢。
 
@@ -86,6 +87,8 @@ stblarge run zai-org/GLM-5.3-Flash
 - `--max-prefixes N`, `--prefix-min N`: 保留多少个系统提示词前缀（默认 8），以及值得保留的最短长度，单位 token（默认 64）。
 - `--no-warm`: 启动时不读回上次运行的专家缓存。
 - `--revision REV`、`--state-dir DIR`: 同上。
+
+</details>
 
 ## 单台 DGX Spark 之外
 

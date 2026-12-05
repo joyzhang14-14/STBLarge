@@ -20,18 +20,12 @@
 
 ## Use it
 
-It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later.
-
-Decoding is greedy. The engine always takes the most likely token, so `temperature` and the other sampling settings cannot be changed.
+It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later. Decoding is greedy, so `temperature` and the other sampling settings cannot be changed.
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
 python3 -m venv .venv && . .venv/bin/activate && pip install -e . && make -C stbl
 ```
-
-### The three models
-
-A model is named by its Hugging Face repo or by a local directory. Hy4-flash and GLM-5.3-Flash need copies that `stblarge convert` makes once (it downloads the model first if needed); `stblarge run` then uses them. DeepSeek-V4.1-Flash-1017 needs no copies.
 
 **[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)** (510 GB download)
 
@@ -39,23 +33,30 @@ A model is named by its Hugging Face repo or by a local directory. Hy4-flash and
 stblarge run deepseek-ai/DeepSeek-V4.1-Flash-1017
 ```
 
-**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)** (441 GB download)
+**[Hy4-flash](https://huggingface.co/tencent/Hy4-flash)** (441 GB download; the one-time conversion takes about 4 minutes and needs about 335 GB of free space)
 
 ```bash
 stblarge convert tencent/Hy4-flash
 stblarge run tencent/Hy4-flash
 ```
 
-The copies take about 4 minutes and 234 GB; the conversion needs about 335 GB of free space.
-
-**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)** (328 GB download)
+**[GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash)** (328 GB download; the one-time conversion takes about 32 minutes and needs about 625 GB of free space)
 
 ```bash
 stblarge convert zai-org/GLM-5.3-Flash
 stblarge run zai-org/GLM-5.3-Flash
 ```
 
-The copies take about 32 minutes and 266 GB. The conversion needs about 625 GB of free space: 257 GB of that is an intermediate copy that can be deleted afterwards, and `stblarge convert` prints its path when it finishes.
+`stblarge run MODEL` opens a chat, and `stblarge serve MODEL` speaks the OpenAI and Anthropic APIs.
+
+<details>
+<summary>Details and all options</summary>
+
+A model is named by its Hugging Face repo or by a local directory. Hy4-flash and GLM-5.3-Flash need copies that `stblarge convert` makes once (it downloads the model first if needed); `stblarge run` then uses them. DeepSeek-V4.1-Flash-1017 needs no copies.
+
+Hy4-flash: The copies take about 4 minutes and 234 GB; the conversion needs about 335 GB of free space.
+
+GLM-5.3-Flash: The copies take about 32 minutes and 266 GB. The conversion needs about 625 GB of free space: 257 GB of that is an intermediate copy that can be deleted afterwards, and `stblarge convert` prints its path when it finishes.
 
 The copies are kept beside the model's files: in the Hugging Face cache beside its snapshot when the model is named by its repo (another revision needs its own copies), beside the directory when it is named by a directory. `stblarge convert` can be run again: copies already made are skipped, and after a stop the large copies go on from where they stopped while the small ones (a few GB) are made again. If a copy is missing, `stblarge run` and `stblarge serve` say which one and the command that makes it; the model still runs, more slowly.
 
@@ -86,6 +87,8 @@ The copies are kept beside the model's files: in the Hugging Face cache beside i
 - `--max-prefixes N`, `--prefix-min N`: how many system-prompt prefixes are kept (default 8), and the shortest one worth keeping in tokens (default 64).
 - `--no-warm`: do not reload the expert cache of the last run at start.
 - `--revision REV`, `--state-dir DIR`: as above.
+
+</details>
 
 ## Beyond the Single DGX Spark
 
