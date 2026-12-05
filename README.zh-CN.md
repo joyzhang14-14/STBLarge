@@ -20,7 +20,7 @@
 
 ## 用法
 
-需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。解码是贪心的，`temperature` 等采样参数不能调。
+需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
@@ -89,6 +89,18 @@ GLM-5.3-Flash：做副本约 32 分钟，做完占 266 GB；转换时盘上要�
 - `--revision REV`、`--state-dir DIR`: 同上。
 
 </details>
+
+## 为什么要转换？
+
+- 不是量化。转换后的文件解码出来与官方权重逐位相同。
+- 文件更小，从 SSD 读得更少，内存里能放更多专家。
+- 只做一次。DeepSeek-V4.1-Flash-1017 不需要转换。
+
+## 限制
+
+- 只支持贪心解码，`temperature` 等采样参数不起作用。
+- 一次只服务一个请求，多个请求不合批、不并发。
+- 目前只有上面三个模型，只在 DGX Spark 上。
 
 ## 单台 DGX Spark 之外
 

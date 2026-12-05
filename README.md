@@ -20,7 +20,7 @@
 
 ## Use it
 
-It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later. Decoding is greedy, so `temperature` and the other sampling settings cannot be changed.
+It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later.
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
@@ -89,6 +89,18 @@ The copies are kept beside the model's files: in the Hugging Face cache beside i
 - `--revision REV`, `--state-dir DIR`: as above.
 
 </details>
+
+## Why convert?
+
+- It is not quantization. The converted files decode to the exact bits of the released weights.
+- They are packed smaller, so less is read from the SSD and more experts fit in memory.
+- It runs once. DeepSeek-V4.1-Flash-1017 needs no conversion.
+
+## Limits
+
+- Greedy decoding only. `temperature` and the other sampling settings have no effect.
+- One request at a time. Requests are not batched or run concurrently.
+- Only the three models above, on a DGX Spark.
 
 ## Beyond the Single DGX Spark
 
