@@ -22,12 +22,16 @@ Qwen3.8-Flash-Next; where the code is written for DeepSeek's expert layout only,
 The two-machine mode is written for two machines of one owner on a private link. What that means in practice:
 
 - **No authentication and no encryption** on the worker's port, on `expertd`'s ports or between them. Whoever can reach
-  the worker's port can have it compute experts; whoever can reach `expertd` can read every file of the model directory
-  it serves. Give them addresses of the private link only, and check that nothing routes other networks onto that link
+  the worker's port can have it compute experts; whoever can reach `expertd` can read the checkpoint's shard files (the
+  `*.safetensors` files of the directory it serves, nothing else). Both refuse an address that means every interface and
+  say at the start that there is no authentication. Give them addresses of the private link only, and check that nothing
+  routes other networks onto that link
   (RoCE v2 is routable UDP: a host with IP forwarding on and no forwarding rule between its LAN and the link exposes
   both ports to the LAN).
-- **The worker checks what it is sent.** Every count, index and length of a request is validated before it sizes or
-  indexes anything, so a wrong or hostile peer gets an error code, not a crash or a write outside its buffers. The
+- **The worker checks what it is sent.** Every count, index and length of a request is validated against bounds the
+  worker knows (written so that the checks themselves cannot overflow) before it sizes or indexes anything, so a wrong or
+  hostile peer gets an error code, not a crash or a write outside its buffers. A head whose connection fails is closed and
+  the worker waits for the next one. The
   bulk buffers a peer may write with RDMA are registered regions of exactly the size announced; nothing else of the
   process is exposed to remote writes.
 - **The head trusts its worker for the numbers.** A worker can return wrong expert outputs, and `expertd` can serve

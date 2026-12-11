@@ -49,8 +49,8 @@ open (codes 1 to 4).
 - **A departed client left its thread behind.** A connection taken with `rdma_get_request` gets its disconnect as an
   event on its own channel; nothing read it, so the thread polled for ever. The idle path now looks at the channel
   (non-blocking) and leaves on `RDMA_CM_EVENT_DISCONNECTED`.
-- **File handles.** One thread a connection keeps one descriptor a shard it has read: 32 connections and 46 shards pass
-  the default limit of 1,024 when the server runs as a systemd unit. The launcher sets `LimitNOFILE=65536`.
+- **File handles.** `expertd` opens each shard file once when it starts and every connection reads through those
+  descriptors; it takes at most 64 connections at a time. The launcher still sets `LimitNOFILE=65536`.
 
 ## Changes, by file
 
@@ -67,7 +67,8 @@ open (codes 1 to 4).
   direct-slot pieces, and derived stores (f12, ent) were not considered: "this model's expert pieces are not supported
   yet".
 - **No integrity check.** The bytes are trusted as the local reader trusts the drive.
-- **No authentication.** `expertd` serves any file of its directory to anything that can reach its address; it is meant
-  for a private point-to-point link.
+- **No authentication.** `expertd` serves the checkpoint's shard files (the `*.safetensors` files of its directory; a link
+  may point only into that directory or, for a Hugging Face snapshot, into its cache's blobs) to anything that can reach
+  its address. It refuses an address that means every interface; it is meant for a private point-to-point link.
 - **The worker still opens a local directory** (the skeleton) for the model's metadata and its resident weights, which a
   worker never uses (about 8.5 GB loaded for nothing). An open that takes only what a worker needs would remove both.
