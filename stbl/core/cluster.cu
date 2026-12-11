@@ -309,74 +309,78 @@ void cl_serve(stbl_model *m, const char *addr, int port) {
     fprintf(stderr, "stbl: cluster worker: %d of %d routed experts, listening on %s:%d\n", c->owned, m->c.layers * m->c.experts, addr, port);
   for (;;) {  // a head
     if (rdma_get_request(c->listen, &c->id)) cl_fail("taking a connection");
-    cl_buffers(m, *c);
-    cl_post_recv(*c);
-    if (rdma_accept(c->id, nullptr)) cl_fail("accepting the head");
-    fcntl(c->id->channel->fd, F_SETFL, fcntl(c->id->channel->fd, F_GETFL) | O_NONBLOCK);  // cl_recv looks for a disconnect
-    fprintf(stderr, "stbl: cluster worker: a head connected\n");
-    uint64_t calls = 0;
-    double busy_ms = 0, prep_ms = 0, gpu_ms = 0;
-    for (;;) {
-        size_t len;
-        try {
-            len = cl_recv(*c, -1);
-        } catch (const std::exception &e) {
-            fprintf(stderr, "stbl: cluster worker: %s\n", e.what());
-            break;
-        }
-        const auto t0 = std::chrono::steady_clock::now();
-        const ClMsg h = *(const ClMsg *)c->rbuf;
-        c->seq = h.seq;
-        if (h.kind == kClBye) break;
-        if (h.kind == kClHello) {
-            ClMsg *r = cl_head(*c, kClInfo);
-            r->il = m->c.layers, r->n = m->c.experts, r->npairs = m->c.topk, r->xw = m->c.xw, r->aux = (uint32_t)c->owned;
-            r->seq = g_cl_pf_worker && m->lwp && m->recipe->pf_split() ? 1 : 0;  // capabilities
-            memcpy(c->sbuf + sizeof(ClMsg), own.data(), own.size());
-            cl_post_recv(*c);
-            cl_send(*c, sizeof(ClMsg) + own.size());
-            continue;
-        }
-        if (h.kind == kClPfBegin || h.kind == kClPfLayer || h.kind == kClPfEnd || h.kind == kClPfExp) {  // the split prefill (core/cluster_pf.cu)
-            if (g_cl_pf_worker) {
-                try {
-                    g_cl_pf_worker(m, *c, h, len);
-                    continue;
-                } catch (const std::exception &e) {
-                    fprintf(stderr, "stbl: cluster worker: %s\n", e.what());
-                    break;
-                }
-            }
-        }
-        int err = 9;
-        size_t out = sizeof(ClMsg);
-        if (h.kind == kClReq && h.n >= 1 && h.n <= kMaxPos && h.npairs <= (uint32_t)(kMaxPos * m->c.topk) &&
-            len == sizeof(ClMsg) + (size_t)h.n * m->c.xw * 4 + (size_t)h.npairs * sizeof(ClPair)) {
-            const float *xq = (const float *)(c->rbuf + sizeof(ClMsg));
-            const ClPair *pairs = (const ClPair *)(c->rbuf + sizeof(ClMsg) + (size_t)h.n * m->c.xw * 4);
+    try {  // a head that fails (a dropped link, a bad message) is closed; the worker waits for the next
+        cl_buffers(m, *c);
+        cl_post_recv(*c);
+        if (rdma_accept(c->id, nullptr)) cl_fail("accepting the head");
+        fcntl(c->id->channel->fd, F_SETFL, fcntl(c->id->channel->fd, F_GETFL) | O_NONBLOCK);  // cl_recv looks for a disconnect
+        fprintf(stderr, "stbl: cluster worker: a head connected\n");
+        uint64_t calls = 0;
+        double busy_ms = 0, prep_ms = 0, gpu_ms = 0;
+        for (;;) {
+            size_t len;
             try {
-                err = cl_compute(m, *c, h, xq, pairs);
+                len = cl_recv(*c, -1);
             } catch (const std::exception &e) {
                 fprintf(stderr, "stbl: cluster worker: %s\n", e.what());
-                err = 8;
+                break;
             }
-            if (!err) out += (size_t)h.npairs * m->c.xw * 4;
+            const auto t0 = std::chrono::steady_clock::now();
+            const ClMsg h = *(const ClMsg *)c->rbuf;
+            c->seq = h.seq;
+            if (h.kind == kClBye) break;
+            if (h.kind == kClHello) {
+                ClMsg *r = cl_head(*c, kClInfo);
+                r->il = m->c.layers, r->n = m->c.experts, r->npairs = m->c.topk, r->xw = m->c.xw, r->aux = (uint32_t)c->owned;
+                r->seq = g_cl_pf_worker && m->lwp && m->recipe->pf_split() ? 1 : 0;  // capabilities
+                memcpy(c->sbuf + sizeof(ClMsg), own.data(), own.size());
+                cl_post_recv(*c);
+                cl_send(*c, sizeof(ClMsg) + own.size());
+                continue;
+            }
+            if (h.kind == kClPfBegin || h.kind == kClPfLayer || h.kind == kClPfEnd || h.kind == kClPfExp) {  // the split prefill (core/cluster_pf.cu)
+                if (g_cl_pf_worker) {
+                    try {
+                        g_cl_pf_worker(m, *c, h, len);
+                        continue;
+                    } catch (const std::exception &e) {
+                        fprintf(stderr, "stbl: cluster worker: %s\n", e.what());
+                        break;
+                    }
+                }
+            }
+            int err = 9;
+            size_t out = sizeof(ClMsg);
+            if (h.kind == kClReq && h.n >= 1 && h.n <= kMaxPos && h.npairs <= (uint32_t)(kMaxPos * m->c.topk) &&
+                len == sizeof(ClMsg) + (size_t)h.n * m->c.xw * 4 + (size_t)h.npairs * sizeof(ClPair)) {
+                const float *xq = (const float *)(c->rbuf + sizeof(ClMsg));
+                const ClPair *pairs = (const ClPair *)(c->rbuf + sizeof(ClMsg) + (size_t)h.n * m->c.xw * 4);
+                try {
+                    err = cl_compute(m, *c, h, xq, pairs);
+                } catch (const std::exception &e) {
+                    fprintf(stderr, "stbl: cluster worker: %s\n", e.what());
+                    err = 8;
+                }
+                if (!err) out += (size_t)h.npairs * m->c.xw * 4;
+            }
+            ClMsg *r = cl_head(*c, err ? kClErr : kClRep);
+            r->il = h.il, r->n = h.n, r->npairs = h.npairs, r->xw = h.xw, r->aux = err;
+            const auto t1 = std::chrono::steady_clock::now();
+            if (!err) {
+                prep_ms += std::chrono::duration<double, std::milli>(c->t_sent - t0).count();
+                gpu_ms += std::chrono::duration<double, std::milli>(t1 - c->t_sent).count();
+            }
+            cl_post_recv(*c);
+            cl_send(*c, out);
+            calls++;
+            busy_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         }
-        ClMsg *r = cl_head(*c, err ? kClErr : kClRep);
-        r->il = h.il, r->n = h.n, r->npairs = h.npairs, r->xw = h.xw, r->aux = err;
-        const auto t1 = std::chrono::steady_clock::now();
-        if (!err) {
-            prep_ms += std::chrono::duration<double, std::milli>(c->t_sent - t0).count();
-            gpu_ms += std::chrono::duration<double, std::milli>(t1 - c->t_sent).count();
-        }
-        cl_post_recv(*c);
-        cl_send(*c, out);
-        calls++;
-        busy_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        fprintf(stderr, "stbl: cluster worker: the head left after %llu calls, %.1f us of work each (%.1f queuing the kernels, %.1f waiting for "
+                "the GPU, %.1f sending)\n", (unsigned long long)calls, calls ? 1000 * busy_ms / calls : 0.0, calls ? 1000 * prep_ms / calls : 0.0,
+                calls ? 1000 * gpu_ms / calls : 0.0, calls ? 1000 * (busy_ms - prep_ms - gpu_ms) / calls : 0.0);
+    } catch (const std::exception &e) {
+        fprintf(stderr, "stbl: cluster worker: the head's connection failed: %s\n", e.what());
     }
-    fprintf(stderr, "stbl: cluster worker: the head left after %llu calls, %.1f us of work each (%.1f queuing the kernels, %.1f waiting for "
-            "the GPU, %.1f sending)\n", (unsigned long long)calls, calls ? 1000 * busy_ms / calls : 0.0, calls ? 1000 * prep_ms / calls : 0.0,
-            calls ? 1000 * gpu_ms / calls : 0.0, calls ? 1000 * (busy_ms - prep_ms - gpu_ms) / calls : 0.0);
     if (c->pf_on && m->lwp) {  // a pass the head left open
         try {
             pf_return_hook(m);
@@ -385,12 +389,14 @@ void cl_serve(stbl_model *m, const char *addr, int port) {
         c->pf_on = false;
     }
     if (c->btx) {
-        rdma_dereg_mr(c->btx_mr), rdma_dereg_mr(c->brx_mr);
+        if (c->btx_mr) rdma_dereg_mr(c->btx_mr);
+        if (c->brx_mr) rdma_dereg_mr(c->brx_mr);
         cudaFreeHost(c->btx), cudaFreeHost(c->brx);
-        c->btx = c->brx = nullptr, c->bulk_cap = 0;
+        c->btx = c->brx = nullptr, c->btx_mr = c->brx_mr = nullptr, c->bulk_cap = 0;
     }
     rdma_disconnect(c->id);
-    rdma_dereg_mr(c->smr), rdma_dereg_mr(c->rmr);
+    if (c->smr) rdma_dereg_mr(c->smr);
+    if (c->rmr) rdma_dereg_mr(c->rmr);
     rdma_destroy_ep(c->id);
     c->id = nullptr, c->smr = c->rmr = nullptr;
   }
