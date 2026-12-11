@@ -68,6 +68,6 @@ status)
   status ;;
 resplit)
   mkdir -p $WORK && scp -q $HEAD:$(head "echo $HEAD_STATE")/usage.bin $WORK/usage-served.bin || { echo "no usage recorded yet (it is written when the server stops)"; exit 1; }
-  python3 -I $REPO/scripts/cluster/split.py $WORK $WORK/usage-served.bin --share ${SHARE:-0.45} && head "rm -f $HEAD_STATE/cache-manifest.json" && echo "new split written; it takes effect at the next: cluster.sh start" ;;
+  python3 -I $REPO/scripts/cluster/split.py $WORK $WORK/usage-served.bin --model $WORKER_MODEL_DIR --share ${SHARE:-0.45} && head "rm -f $HEAD_STATE/cache-manifest.json" && echo "new split written; it takes effect at the next: cluster.sh start" ;;
 *) echo "usage: cluster.sh start|stop|status|resplit" ;;
 esac

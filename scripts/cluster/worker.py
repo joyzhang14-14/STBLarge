@@ -64,7 +64,7 @@ else:
             sys.exit(f"worker: warming the cache stopped at {got + max(k, 0)} of {len(keys)}: {lib.stbl_error(m).decode() if k < 0 else 'cache full'}")
         got += k
     dt = time.time() - t0
-    print(f"worker: {got} experts from this machine's drive in {dt:.1f} s: {got * 17.9 / 1024 / dt:.2f} GiB/s", flush=True)
+    print(f"worker: {got} experts from this machine's drive in {dt:.1f} s: {got * 17.9 / 1024 / dt:.2f} GiB/s", flush=True)  # (GiB/s at DeepSeek-V4.1-Flash's 17.9 MiB an expert)
 if os.environ.get("WORKER_LOAD_ONLY"):  # a load measurement: stop here
     sys.stdout.flush()
     os._exit(0)
