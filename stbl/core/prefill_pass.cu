@@ -159,9 +159,10 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
         pool_free.push_back(s);
     };
     std::vector<float> dbg_x;  // STBL_DUMP_MOE: the layer's router inputs
-    const int split = cl_pf_begin(m, p, n);  // cluster support (core/cluster_pf.cu): rows [split, n) are the worker's
-    pf_remote = split < n;
+    int split = n;  // cluster support (core/cluster_pf.cu): rows [split, n) are the worker's
     try {
+        split = cl_pf_begin(m, p, n);  // (inside: a link that fails here fails this prefill, not the process)
+        pf_remote = split < n;
         for (int il = 0; il < c.layers; il++) {
             Layer &l = m->L[il];
             pff_layer(m);  // STBL_PF_FAST
