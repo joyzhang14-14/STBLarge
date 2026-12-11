@@ -556,11 +556,11 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     std::vector<std::shared_ptr<PfJob>> pending(U);
     std::vector<size_t> pfrom(U + 1, 0);  // STBL_EXPERT_EARLY: expert u's demand pieces are ps[pfrom[u] .. pfrom[u + 1])
     const uint64_t miss0 = m->blk[0];  // stbl_guess_stats: this layer's misses
-    std::vector<char> remote(U, 0);  // cluster support: the worker computes this expert's pairs (core/cluster.h)
+    std::vector<char> remote(m->cl ? U : 0, 0);  // cluster support: the worker computes this expert's pairs (core/cluster.h); sized only with a link
     bool any_remote = false;
     for (int u = 0; u < U; u++) {
         pfrom[u] = ps.size();
-        if (cl_owns(m, il, routed_all[u])) {
+        if (m->cl && cl_owns(m, il, routed_all[u])) {
             remote[u] = 1, any_remote = true, ew[u] = nullptr;
             m->cl->uses++;
             continue;
@@ -569,8 +569,12 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     }
     // what the stall-time guess and the wave must leave out of this layer's partial sum: the experts read now, and the
     // worker's (their rows arrive at the end)
-    std::vector<char> absent = missing;
-    for (int u = 0; u < U; u++) absent[u] = absent[u] || remote[u];
+    std::vector<char> absent_cl;
+    if (any_remote) {
+        absent_cl = missing;
+        for (int u = 0; u < U; u++) absent_cl[u] = absent_cl[u] || remote[u];
+    }
+    const std::vector<char> &absent = any_remote ? absent_cl : missing;
     const uint64_t gl_miss = m->blk[0] - miss0;
     pfrom[U] = ps.size();
     const ExpertOp &xo = *l.xop;  // the routed experts' arithmetic
@@ -674,7 +678,7 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
         }
         std::vector<int> us;
         for (int u = 0; u < U; u++)
-            if ((bool)missing[u] == want && !wdone[u] && !remote[u]) us.push_back(u);
+            if ((bool)missing[u] == want && !wdone[u] && !(any_remote && remote[u])) us.push_back(u);
         run_set(us);
     };
     std::unique_ptr<std::atomic<int>[]> eleft(xe ? new std::atomic<int>[2 * U] : nullptr);  // pieces, gate / up pieces not landed
