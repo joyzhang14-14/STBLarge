@@ -5,10 +5,6 @@
 struct Cluster;  // core/cluster.h (cluster support)
 
 struct stbl_model {
-    uint64_t seq_epoch = 0;  // cluster support: grows whenever the sequence in the engine is replaced (stbl_reset, a state load, a slot switch): a split prefill continues only the sequence the worker followed
-    std::vector<uint64_t> use_cnt;  // cluster support, STBL_USAGE_FILE: forwards that routed each main expert [layers][experts]
-    std::string use_path;
-    Cluster *cl = nullptr;  // cluster support: the link to the expert worker (head), or this worker's own state
     StDir f;        // the checkpoint's shards
     Cfg c;
     std::vector<Layer> L;
@@ -368,6 +364,10 @@ struct stbl_model {
     // STBL_PF_DEVTMP=1 (default off; core/pf_devtmp.cu): with STBL_DIRECT_SLOT, the prefill buffers in device memory a prefill,
     // in the room of the cache's last slots (unmapped meanwhile), instead of pf_dev for the whole run
     PfTmp *pft = nullptr;
+    uint64_t seq_epoch = 0;  // cluster support: grows whenever the sequence in the engine is replaced (stbl_reset, a state load, a slot switch): a split prefill continues only the sequence the worker followed
+    std::vector<uint64_t> use_cnt;  // cluster support, STBL_USAGE_FILE: forwards that routed each main expert [layers][experts]
+    std::string use_path;
+    Cluster *cl = nullptr;  // cluster support: the link to the expert worker (head), or this worker's own state
 };
 
 // The contiguous copy of the LRU order the eviction scan reads (core/evict_scan.cu), and its counts; plain arrays.
