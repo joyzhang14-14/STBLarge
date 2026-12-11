@@ -212,7 +212,7 @@ void cl_pf_exp_recv(stbl_model *m, PfState &p, int il) {
     c.pf_xwait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const ClMsg *r = (const ClMsg *)c.rbuf;
     const size_t np = c.pf_yi.size(), bytes = np * (size_t)XW * 2;
-    if (r->kind != kClPfDone || (int)r->il != il || r->npairs != np)
+    if (r->kind != kClPfDone || (int)r->il != il || r->npairs != np || bytes > c.bulk_cap)
         throw std::runtime_error("cluster: the worker's routed experts of prefill layer " + std::to_string(il) + " failed (code " + std::to_string(r->aux) + ")");
     if (c.pf_stage_cap < bytes) {
         CK(cudaStreamSynchronize(m->st));
@@ -282,6 +282,7 @@ void cl_pf_worker(stbl_model *m, Cluster &c, const ClMsg &h, size_t len) {
             else if (pp->cap < 1 || b.N < 1 || b.N > (uint32_t)pp->cap || b.M >= b.N || b.M % b.S) o.err = 3;
             else if (m->pos < 0 || m->ctx < 1 || b.P0 > (uint32_t)m->ctx || b.N > (uint32_t)m->ctx - b.P0 || (b.P0 != 0 && b.P0 != (uint32_t)m->pos)) o.err = 4;
             else if (c.pf_on) o.err = 5;
+            else if (b.mode > 2) o.err = 7;  // not an STBL_PF_FAST mode
             if (!o.err) {
                 if (b.P0 == 0) stbl_reset(m);
                 pff_set((int)b.mode);
@@ -324,7 +325,7 @@ void cl_pf_worker(stbl_model *m, Cluster &c, const ClMsg &h, size_t len) {
             PfState &p = *pp;
             if (h.il >= (uint32_t)cf.layers || m->L[h.il].kind != LayerKind::kMoE) throw std::runtime_error("not a layer a split pass takes");
             if (h.n > (uint32_t)cf.experts || h.npairs > (uint64_t)c.pf_N * cf.topk ||
-                (size_t)c.pf_M * cf.dim * 4 + 8 * (size_t)h.n + 8 * (size_t)h.npairs > c.bulk_cap)
+                (size_t)c.pf_M * cf.dim * 4 + 8 * (size_t)h.n + 8 * (size_t)h.npairs > c.bulk_cap || (size_t)h.npairs * cf.xw * 2 > c.bulk_cap)
                 throw std::runtime_error("a request that does not fit the pass");
             const int il = (int)h.il, n = c.pf_N, M = c.pf_M, S = p.sub, ne = (int)h.n, np = (int)h.npairs, XW = cf.xw;
             auto tick = std::chrono::steady_clock::now();
@@ -342,7 +343,8 @@ void cl_pf_worker(stbl_model *m, Cluster &c, const ClMsg &h, size_t len) {
             for (int x = 0; x < ne; x++) {
                 const int e = (int)rec[2 * x], cnt = (int)rec[2 * x + 1];
                 auto it = m->ec.where.find((uint64_t)il << 32 | (uint32_t)e);
-                if (it == m->ec.where.end() || cnt < 1 || q0 + cnt > np) throw std::runtime_error("an expert this worker does not hold");
+                if (it == m->ec.where.end()) throw std::runtime_error("an expert this worker does not hold");
+                if (cnt < 1 || cnt > np - q0) throw std::runtime_error("a bad pair count");  // (0 <= q0 <= np: no overflow)
                 const uint8_t *slot = m->ec.mem + (uint64_t)it->second.first * m->ec.slot_bytes;
                 for (int a0 = 0; a0 < cnt; a0 += 2048) items.emplace_back(q0 + a0, std::min(2048, cnt - a0), 0, slot);
                 q0 += cnt;
@@ -359,7 +361,7 @@ void cl_pf_worker(stbl_model *m, Cluster &c, const ClMsg &h, size_t len) {
                     (void)unused;
                     gslot.push_back(slot), gq0.push_back(q), gcnt.push_back(cnt);
                     widest = std::max(widest, cnt);
-                    for (int t = 0; t < cnt; t++, q++) {
+                    for (int t = 0; t < cnt; t++, q++) {  // g0 + t < np: the pair arrays [np], the output rows
                         uint32_t j;
                         float w;
                         memcpy(&j, pr + 2 * (size_t)(g0 + t), 4), memcpy(&w, pr + 2 * (size_t)(g0 + t) + 1, 4);
@@ -367,6 +369,7 @@ void cl_pf_worker(stbl_model *m, Cluster &c, const ClMsg &h, size_t len) {
                         p.xi_h[q] = (int)j, p.yi_h[q] = g0 + t, p.wts_h[q] = w;  // the output row: the pair's place in the request
                     }
                 }
+                if (gslot.empty()) throw std::runtime_error("an expert's pairs do not fit the pass's pair arrays");
                 CK(cudaMemcpyAsync(p.xi, p.xi_h, q * sizeof(int), cudaMemcpyHostToDevice, m->st));
                 CK(cudaMemcpyAsync(p.yi, p.yi_h, q * sizeof(int), cudaMemcpyHostToDevice, m->st));
                 CK(cudaMemcpyAsync(p.wts, p.wts_h, q * sizeof(float), cudaMemcpyHostToDevice, m->st));
