@@ -11,7 +11,7 @@ bit the decode path**, which is the property the exact prefill kernels exist to 
 | `STBL_PF_FAST=1` | the FP8 linears (and DeepSeek's grouped attention output projection) through GEMMs |
 | `STBL_PF_FAST=2` | also the BF16 / F32 linears, as FP32 GEMMs |
 | `stblarge serve --prefill exact\|fast` | sets `STBL_PF_FAST` to 0 or 2 for the server; without it the environment decides |
-| `stbl_prefill_fast(m, mode)` | the same at run time, between prefills; returns the mode in use |
+| `stbl_prefill_fast(m, mode)` | the same at run time, between prefills; returns the mode in use, or -1 (`stbl_error` says why) |
 | `STBL_PF_FAST_GIB` (default 2) | the arena for a layer's converted weights |
 | `STBL_PF_FAST_CHECK=N` | the first N linears also run the fast path into scratch and print how the two outputs differ; the exact outputs are used |
 
@@ -55,7 +55,16 @@ differed from the exact run's (from token 0 on one, token 6 on the other; all ou
 re-quantizes activations to FP8 at many points, which turns a one-step difference into a different code now and then;
 the report's Appendix A shows the official implementation differing from itself by a comparable amount when only its
 chunking changes. **No quality evaluation of fast against exact prefill has been run**: the evidence here is the
-per-linear comparison above and a reading of a few outputs.
+per-linear comparison above, the logits below and a reading of a few outputs.
+
+**Last-position logits** after the 15,834-token prompt of `lbv2-66f39aa7`, fast (`=2`) against exact, on the setup of
+[the overview](README.md): largest logit difference 2.3 to 2.5 and KL 6e-3 to 8.5e-2 over the runs (2.45 and 8.5e-2 in the
+last run), and the top token at the last position differs (a near-tie). On a 365-token tool-call prompt the first
+generated token differed too.
+
+**Another cuBLAS version can change the outputs.** cuBLAS gives bit-for-bit the same results only for the same toolkit
+version on GPUs of the same architecture and number of SMs (NVIDIA's cuBLAS documentation); the
+exact kernels do not use cuBLAS.
 
 ## Result
 
@@ -91,7 +100,7 @@ tensor cores), and 6.8 s of mHC mixes, RoPE, quantization and conversions around
 | `stbl/core/prefill.cu`, `pf_linear` | asks `pff_linear` first; `pff_check` after the exact kernels |
 | `stbl/models/deepseek_v41/prefill_dense.cu`, `pf_front` | the grouped `wo_a` product asks `pff_grouped_fp8` first |
 | `stbl/core/prefill_pass.cu` | `pff_layer` at each layer (the arena is emptied once the stream is idle); four more timing marks |
-| `stbl/core/prefill.h` | `PfState::t` from 8 to 12 parts |
+| `stbl/core/prefill.h` | `PfState::t2`: the same time by 21 finer parts, printed on a line of its own |
 | `stbl/core/engine_api.cu`, `stbl/stbl.h` | `stbl_prefill_fast` |
 | `stbl/serve.py` | `--prefill exact\|fast` |
 | `stbl/core/optlib.h`, `stbl/core/optlib.cu` (new), `stbl/model.cu`, `stbl/prefill.cuh` | cuBLAS as an optional library: found by its header at build time, opened at run time (see Limits); the includes. The Makefile is unchanged |
@@ -101,14 +110,16 @@ tensor cores), and 6.8 s of mHC mixes, RoPE, quantization and conversions around
 - **cuBLAS is optional.** Nothing is linked: `libstbl.so` depends on the CUDA driver only, as before. If `cublas_v2.h` is
   there at build time, the fast modes are compiled in and `libcublas.so.13` (about 690 MB with `libcublasLt.so.13`) is
   opened with `dlopen` the first time a fast mode is selected, from beside `libstbl.so` or from the system's library path;
-  a machine without it gets a clear error for the fast mode and runs the exact prefill as always. If the header is not
+  on a machine without it, asking for a fast mode stops with an error that names the library, and with the switch off the
+  prefill runs as always. If the header is not
   there (or with `-DSTBL_NO_CUBLAS`) the fast modes are compiled out and `STBL_PF_FAST=1|2` fails the prefill with "this
   build has no fast prefill". Checked both ways: exact prefill bitwise equal to the reference in either build, nothing of
   cuBLAS mapped after loading the library, fast mode bitwise equal to the linked build's.
 - **Memory:** the arena (2 GiB by default) and an input buffer are allocated outside the expert cache's accounting, the
-  first time a fast mode is used.
-- **DeepSeek-V4.1-Flash only was run.** `pf_linear` is shared by the recipes, so Hy4-flash and GLM-5.3-Flash would take
-  the path for their linears that go through it, untested.
+  first time a fast mode is used. If the arena cannot be allocated, asking for a fast mode stops with that reason.
+- **Modes:** `STBL_PF_FAST` takes 0, 1 or 2; another value stops the prefill with an error.
+- **DeepSeek-V4.1-Flash only.** Only its recipe sends linears through `pf_linear` and `pff_grouped_fp8`; on the other
+  models a fast mode changes nothing but sets up cuBLAS and the arena. It was run on DeepSeek-V4.1-Flash-1017 only.
 - **The routers, the mHC mixes and the direct `stbl_pf_strided` calls** other than `wo_a` still use the exact kernels.
 - **A pass of fewer than 32 positions**, a linear whose converted weights do not fit the arena, and FP8 shapes that are
   not multiples of 32 take the exact kernels.
