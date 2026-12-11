@@ -24,8 +24,9 @@ cache manifest so that the next start warms from the new split.
 
 Before starting it compares the two machines' `libstbl.so` checksums and refuses if they differ.
 
-Settings by environment: `CTX` (262144), `PORT` (8008), `SESSION_GIB` (6), `WORKER_HEADROOM` (16 GiB left free on the
-worker), `SHARE` (0.45, for `resplit`).
+Settings by environment: `CTX` (262144), `PORT` (8008), `SESSION_GIB` (6), `WORKER_HEADROOM` (20 GiB left free on the
+worker), `SHARE` (0.45, for `resplit`), `PF_FAST` (0, the exact prefill; 2 for the fast dense prefill of document 6, which is
+not bit for bit).
 
 ## The others
 

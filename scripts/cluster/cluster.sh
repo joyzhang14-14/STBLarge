@@ -17,7 +17,7 @@
 # the head), HEAD_STATE (~/.stblarge-cluster on the head), WORK (~/.stblarge-cluster here: the split's lists), CTX (262144),
 # PORT (8008), API_HOST (127.0.0.1: the address the server listens on; 0.0.0.0 opens it to every network the head is on, so
 # set API_KEY with it), API_KEY (none: the key every request must carry), SESSION_GIB (6), WORKER_HEADROOM (20 GiB left free here), SHARE (0.45: the worker's share of expert uses, for
-# resplit), PF_FAST (2: fast dense prefill, not bit-exact; 0: exact), PREFILL_MAX (32768: the most prompt tokens prefilled in
+# resplit), PF_FAST (0: exact, the default; 2: fast dense prefill, not bit for bit), PREFILL_MAX (32768: the most prompt tokens prefilled in
 # one pass; 16384 is the engine's default).
 [ -n "$CLUSTER_ENV" ] && . "$CLUSTER_ENV"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -58,7 +58,7 @@ start)
   head "mkdir -p $HEAD_STATE"
   [ -f $WORK/head_warm.json ] && scp -q $WORK/head_warm.json $HEAD:$(head "echo $HEAD_STATE")/head_warm.json
   head "cd $HEAD_STATE; if [ ! -f cache-manifest.json ] && [ -f head_warm.json ]; then python3 -I -c 'import json,sys; json.dump({\"model\": sys.argv[1], \"time\": 0, \"keys\": json.load(open(\"head_warm.json\"))}, open(\"cache-manifest.json\", \"w\"))' $MODEL; fi
-    systemd-run --user --quiet --unit=stbl-serve --description='STBLarge head server' -p LimitMEMLOCK=infinity --setenv=STBL_CLUSTER_WORKER=$WORKER_ADDR:18700 --setenv=STBL_PF_FAST=${PF_FAST:-2} --setenv=STBL_PREFILL_MAX=$PREFILL_MAX --setenv=STBL_USAGE_FILE=$HEAD_STATE/usage.bin -p WorkingDirectory=$HEAD_REPO $HEAD_REPO/.venv/bin/stblarge serve $MODEL --no-download --host $API_HOST ${API_KEY:+--api-key $API_KEY} --port $PORT --ctx $CTX --session-budget-gib $SESSION_GIB --state-dir $HEAD_STATE" || { stop; exit 1; }
+    systemd-run --user --quiet --unit=stbl-serve --description='STBLarge head server' -p LimitMEMLOCK=infinity --setenv=STBL_CLUSTER_WORKER=$WORKER_ADDR:18700 --setenv=STBL_PF_FAST=${PF_FAST:-0} --setenv=STBL_PREFILL_MAX=$PREFILL_MAX --setenv=STBL_USAGE_FILE=$HEAD_STATE/usage.bin -p WorkingDirectory=$HEAD_REPO $HEAD_REPO/.venv/bin/stblarge serve $MODEL --no-download --host $API_HOST ${API_KEY:+--api-key $API_KEY} --port $PORT --ctx $CTX --session-budget-gib $SESSION_GIB --state-dir $HEAD_STATE" || { stop; exit 1; }
   for i in $(seq 120); do head "curl -sf -m 3 localhost:$PORT/health >/dev/null" && break; sleep 2; done
   head "journalctl --user -u stbl-serve.service --no-pager --since '$t0' | grep -E 'expert cache|cluster:|listening|rror' | sed 's/^.*stblarge\[[0-9]*\]: /  /' | cut -c1-200"
   status ;;
