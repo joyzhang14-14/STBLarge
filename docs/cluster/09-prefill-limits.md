@@ -105,7 +105,7 @@ Other things measured:
 
 ## Through the server
 
-`scripts/cluster/cluster.sh start` (fast prefill, usage split, head cache from the manifest), requests over the HTTP API from the
+`PF_FAST=2 scripts/cluster/cluster.sh start` (fast prefill, usage split, head cache from the manifest), requests over the HTTP API from the
 worker machine, time to the first streamed token:
 
 | Request | Prompt tokens | First token after | |
@@ -116,7 +116,7 @@ worker machine, time to the first streamed token:
 | second turn of the 11,518-token conversation | 11,623 | 0.6 s | the session is continued |
 | the same single message sent again, or with its end edited | 11,518 / 18,924 | 22.7 s / 43.8 s | prefilled again: `serve.py` continues a kept session only when the new prompt's tokens start with that session's tokens, answer included (its header, "Sessions") |
 
-In exact mode (`PF_FAST=0 scripts/cluster/cluster.sh start`) on the final library: 11,518 tokens 30.7 s (375 tok/s), its second turn
+In exact mode (`scripts/cluster/cluster.sh start`, the default) on the final library: 11,518 tokens 30.7 s (375 tok/s), its second turn
 0.6 s, another conversation of 10,005 tokens 26.8 s (373 tok/s), both passes split. Going back to the first conversation
 with a 1,300-token message (the session restored from its saved state) took 17.6 s on the head alone: a restored sequence
 is not one the worker followed, so that pass is not split (document 7, "Limits").
