@@ -96,6 +96,6 @@ of a pass that is split, default 512).
   `kClPfBegin`, the binary is not.
 - **Memory**: each side pins two buffers of about 1.3 GB for a 16,384-row pass (and the head a third of 0.4 GB); the
   worker's pass buffers borrow cache slots it keeps free for them, and it is opened at the head's context.
-- **No recovery**: a worker that fails in a pass fails the prefill.
+- **No recovery**: a worker that fails in a pass, or at its start, fails that prefill with an error; the server goes on.
 - **The worker's timing laps synchronize its stream** at four points a layer (it has nothing else queued).
 - A fresh `kClPfBegin` at position 0 resets the worker's sequence (`stbl_reset`).
