@@ -37,6 +37,7 @@ struct PfState {
     uint8_t *mats_h = nullptr, *mats_d = nullptr;
     size_t bytes = 0;
     double t[8] = {};
+    double t2[21] = {};  // STBL_PF_TIMING: the same time by finer parts (pf_mark; pf_pass prints them on a line of their own)
     double read_wait = 0;  // STBL_PF_TIMING: host time waiting for expert reads before a group's GEMMs
     std::chrono::steady_clock::time_point t_last;  // STBL_PF_TIMING: the last pf_mark
     int keys = 0;  // STBL_PF_KEYS=1: after each prefill a line of the experts the cache holds (core/pf_devtmp.cu pf_keys_line)

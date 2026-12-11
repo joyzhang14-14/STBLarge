@@ -70,6 +70,7 @@ void conc_save(stbl_conc &C, int k) {
 void conc_load(stbl_conc &C, int k, bool list = true) {
     stbl_model *m = C.m;
     const ConcSeq &q = C.seq[k];
+    m->seq_epoch++;  // cluster support: another slot's sequence
     m->pos = q.pos, m->ctx = q.ctx, m->batch_pos0 = q.batch_pos0, m->batch_n = q.batch_n, m->rec_pend = q.rec_pend, m->rec_par = q.rec_par;
     m->ext_nv = q.ext_nv, m->draft_vocab = q.draft_vocab, m->round_open = q.round_open, m->ext_next = q.ext_next;
     m->round_t0 = q.round_t0, m->fit_a = q.fit_a, m->fit_s = q.fit_s, m->dh.ids = q.ids, m->dh.top2 = q.top2;

@@ -155,6 +155,20 @@ class Recipe {
         throw std::runtime_error(std::string(name()) + ": no LatentMoE combine in the layer-wise prefill");
     }
     // false: the recipe has no layer-wise prefill; the load leaves it off and stbl_prefill runs forwards of kMaxPos positions.
+    // Cluster support (core/cluster_pf.cu): the layer-wise prefill split by position between two machines, when pf_split().
+    // The head: pf_split_export queues the copies of every row's layer input (and what else the worker's rows need of the
+    // pass) into dst and returns the bytes; pf_split_unpack takes the worker's rows [M, n) from src; pf_split_xq is
+    // pf_shared's first step (the routed experts' input of rows j0.. from p.xn). The worker: pf_split_load, then per
+    // sub-chunk pf_split_input (the rows' input, as pf_input leaves it) and, for the head's rows, pf_split_ctx (only what the
+    // later rows need of them); pf_split_pack queues its rows' results into dst and returns the bytes.
+    virtual bool pf_split() const { return false; }
+    virtual size_t pf_split_export(stbl_model *m, PfState &p, int il, int n, uint8_t *dst, int *f32) { return 0; }
+    virtual size_t pf_split_load(stbl_model *m, PfState &p, int il, const uint8_t *src, int n) { return 0; }
+    virtual void pf_split_input(stbl_model *m, PfState &p, int il, int j0, int sn, const uint8_t *src, bool f32) {}
+    virtual void pf_split_ctx(stbl_model *m, PfState &p, int il, int j0, int sn, int n) {}
+    virtual size_t pf_split_pack(stbl_model *m, PfState &p, int il, int M, int n, uint8_t *dst) { return 0; }
+    virtual void pf_split_unpack(stbl_model *m, PfState &p, int il, int M, int n, const uint8_t *src) {}
+    virtual void pf_split_xq(stbl_model *m, PfState &p, int il, int j0, int sn) {}
     virtual bool pf_layerwise() const { return true; }
     virtual void pf_layer_end(stbl_model *m, PfState &p, int il) {}
     virtual void pf_final(stbl_model *m, PfState &p, int j) = 0;

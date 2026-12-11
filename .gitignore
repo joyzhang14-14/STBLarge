@@ -17,3 +17,5 @@ __pycache__/
 !/scripts/cmp_build.sh
 !/scripts/prompts_train.json
 !/scripts/f12/
+!/scripts/cluster/
+/scripts/cluster/expertd

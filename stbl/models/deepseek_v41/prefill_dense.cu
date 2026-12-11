@@ -111,6 +111,7 @@ void DsRecipe::pf_input(stbl_model *m, PfState &p, int il, int j0, int sn, int n
     const size_t H = (size_t)c.hc * c.dim;
     const int erows = (ds_of(m)->eng_ngram - 1) * ds_of(m)->eng_heads;
     stbl_bf16_to_f32_async(d.h, d.hb + (size_t)j0 * H, (size_t)sn * H, m->st);
+    pf_mark(m, p, 12);
     if (ds_of(l)->engram >= 0) {
         const int li = ds_of(l)->engram;
         for (int j = j0; j < j0 + sn; j++) {  // this sub-chunk's rows
@@ -123,6 +124,7 @@ void DsRecipe::pf_input(stbl_model *m, PfState &p, int il, int j0, int sn, int n
         stbl_engram_rows(d.eng_vals, d.eng_raw, sn * erows, m->st);
         pf_linear(m, p, ds_of(l)->eng_kv, d.eng_kv, d.eng_vals, sn, true);
         stbl_pf_engram_gate(d.h, d.eng_kv, ds_of(l)->eng_q, ds_of(l)->eng_k, c.dim, c.hc, c.eps, sn, m->st);
+        pf_mark(m, p, 13);
     }
 }
 
@@ -138,6 +140,7 @@ void DsRecipe::pf_front(stbl_model *m, PfState &p, int il, int j0, int sn, int n
     float *compk = d.compk + (size_t)8 * hd, *compg = d.compg + (size_t)8 * hd;  // row j: position P0 + j
     stbl_pf_hc_mixes(d.pre_attn, d.post, d.comb, d.h, ds_of(l)->hc_fn[0], ds_of(l)->hc_scale[0], ds_of(l)->hc_base[0], c.hc, c.dim,
                      ds_of(c)->sinkhorn, c.eps, ds_of(c)->hc_eps, sn, d.part, m->st);
+    pf_mark(m, p, 14);
     stbl_hc_pre_n(d.t0, d.h, d.pre_mix + (size_t)j0 * c.hc, c.hc, c.dim, sn, m->st);
     if (m->dump_attn) pf_dump_bf16(m, m->dump_attn, il, sn, pos0, d.t0, nullptr, 0);
     stbl_rms_norm(p.xn, d.t0, ds_of(l)->norm[0], sn, c.dim, c.eps, m->st);
@@ -203,21 +206,31 @@ void DsRecipe::pf_front(stbl_model *m, PfState &p, int il, int j0, int sn, int n
     pf_mark(m, p, 3);
     stbl_rope_n(d.o, qd, rope_t + (size_t)pos0 * ds_of(c)->rope, sn, ds_of(c)->heads, hd, ds_of(c)->rope, 1, m->st);
     stbl_act_quant_fp8(d.o, sn * (int)qd, m->st);
-    if (ds_of(l)->wo_a8)
+    pf_mark(m, p, 15);
+    if (ds_of(l)->wo_a8 && pff_grouped_fp8(m, d.low, ds_of(l)->wo_a8, ds_of(l)->wo_a8s, d.o, (int)qd, ds_of(c)->o_groups * ds_of(c)->o_rank,
+                                            ds_of(c)->o_groups * ds_of(c)->o_rank, (int)qd / ds_of(c)->o_groups, sn, true, ds_of(c)->o_rank)) {
+        // STBL_PF_FAST took it
+    } else if (ds_of(l)->wo_a8)
         stbl_pf_strided(d.low, ds_of(l)->wo_a8, 2, ds_of(l)->wo_a8s, d.o, (int)qd, ds_of(c)->o_groups * ds_of(c)->o_rank, ds_of(c)->o_groups * ds_of(c)->o_rank,
                         (int)qd / ds_of(c)->o_groups, sn, 1, ds_of(c)->o_rank, m->st);
     else
         stbl_pf_strided(d.low, ds_of(l)->wo_a.w, 1, nullptr, d.o, (int)qd, ds_of(c)->o_groups * ds_of(c)->o_rank, ds_of(c)->o_groups * ds_of(c)->o_rank,
                         (int)qd / ds_of(c)->o_groups, sn, 1, ds_of(c)->o_rank, m->st);
+    pf_mark(m, p, 16);
     pf_linear(m, p, ds_of(l)->wo_b, p.sub_out, d.low, sn, true);
+    pf_mark(m, p, 17);
     // the FFN input
     stbl_hc_post_n(d.res, p.sub_out, d.h, d.post, d.comb, c.hc, c.dim, sn, m->st);
+    pf_mark(m, p, 18);
     stbl_pf_hc_mixes(d.pre_ffn + (size_t)j0 * c.hc, d.post2 + (size_t)j0 * c.hc, d.comb2 + (size_t)j0 * c.hc * c.hc,
                      d.res, ds_of(l)->hc_fn[1], ds_of(l)->hc_scale[1], ds_of(l)->hc_base[1], c.hc, c.dim, ds_of(c)->sinkhorn, c.eps, ds_of(c)->hc_eps, sn,
                      d.part, m->st);
+    pf_mark(m, p, 19);
     stbl_hc_pre_n(d.t0, d.res, d.pre_attn, c.hc, c.dim, sn, m->st);
     stbl_rms_norm(p.xn, d.t0, ds_of(l)->norm[1], sn, c.dim, c.eps, m->st);
+    pf_mark(m, p, 20);
     stbl_f32_to_bf16_async(d.hb + (size_t)j0 * H, d.res, (size_t)sn * H, m->st);  // hb now holds res
+    pf_mark(m, p, 8);
 }
 
 // The routed experts' input (FP8 per 32) into p.xq, which the shared expert (FP8 w1, w3, w2) reads too.
@@ -233,7 +246,7 @@ void DsRecipe::pf_shared(stbl_model *m, PfState &p, int il, int j0, int sn) {
     pf_linear(m, p, l.sh_w3, d.moe_u_s, xq, sn, true, true);
     stbl_swiglu(d.moe_mid_s, d.moe_g_s, d.moe_u_s, 1.f, c.swiglu_limit, sn * c.inter, m->st);
     pf_linear(m, p, l.sh_w2, p.shared + (size_t)j0 * c.dim, d.moe_mid_s, sn, true);
-    pf_mark(m, p, 4);
+    pf_mark(m, p, 10);
 }
 
 // The pass's rows of the window ring (its KV rows) and of the compressor's half-block state (its kv / gate rows).

@@ -168,6 +168,10 @@ int stbl_block_test(stbl_model *m, int il, int pos, int token, const float *h_in
 int stbl_timing(const stbl_model *m, double *sec, int n);
 // Routed expert ids of the last MoE call, top-k order; returns top-k.
 int stbl_last_route(const stbl_model *m, int *ids);
+// Cluster support (core/cluster.h): an expert worker's loop. STBL_CLUSTER_WORKER=ADDR:PORT at stbl_open makes a head.
+int stbl_prefill_fast(stbl_model *m, int mode);
+int stbl_cluster_netload(stbl_model *m, const char *where, const uint64_t *keys, int n, int threads, double *stats);
+int stbl_cluster_serve(stbl_model *m, const char *addr, int port);
 void stbl_close(stbl_model *m);
 
 // Concurrency: sequence slots sharing the weights and the expert cache (a recipe with a batched forward: Qwen3.8-Flash-Next's 4-bit

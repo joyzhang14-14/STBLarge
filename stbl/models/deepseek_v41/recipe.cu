@@ -41,6 +41,14 @@ class DsRecipe final : public Recipe {
     void pf_layer_end(stbl_model *m, PfState &p, int il) override;
     void pf_final(stbl_model *m, PfState &p, int j) override;
     void pf_end(stbl_model *m, PfState &p, bool ok) override;
+    bool pf_split() const override { return true; }  // cluster support: prefill_cluster.cu
+    size_t pf_split_export(stbl_model *m, PfState &p, int il, int n, uint8_t *dst, int *f32) override;
+    size_t pf_split_load(stbl_model *m, PfState &p, int il, const uint8_t *src, int n) override;
+    void pf_split_input(stbl_model *m, PfState &p, int il, int j0, int sn, const uint8_t *src, bool f32) override;
+    void pf_split_ctx(stbl_model *m, PfState &p, int il, int j0, int sn, int n) override;
+    size_t pf_split_pack(stbl_model *m, PfState &p, int il, int M, int n, uint8_t *dst) override;
+    void pf_split_unpack(stbl_model *m, PfState &p, int il, int M, int n, const uint8_t *src) override;
+    void pf_split_xq(stbl_model *m, PfState &p, int il, int j0, int sn) override;
     void quiesce(stbl_model *m) override {  // a thrown forward's Engram read (std::async) still running: wait, its error dropped
         if (!ds_of(m)->eng_read.valid()) return;
         try {

@@ -6,6 +6,9 @@ stbl_model *stbl_open(const char *path, int ctx, int expert_slots, char *err, in
     try {
         load(m, path, ctx, expert_slots);
         derived_writeback(true);  // the derived copies' source sha256s their manifests lacked, now that every check passed
+        if (const char *w = getenv("STBL_CLUSTER_WORKER"); w && w[0]) cl_connect(m, w);  // cluster support: this is the head
+        if (const char *u = getenv("STBL_USAGE_FILE"); u && u[0])  // cluster support: count the routed experts, added to this file at close
+            m->use_path = u, m->use_cnt.assign((size_t)m->c.layers * m->c.experts, 0);
         return m;
     } catch (const std::exception &e) {
         derived_writeback(false);
@@ -105,6 +108,7 @@ void stbl_reset(stbl_model *m) {
     ev_long_set(m, false);
     m->ev_off += m->pos;  // the eviction clock carries on
     m->pos = 0;
+    m->seq_epoch++;  // cluster support: the worker's mirror of the sequence no longer stands for it
     m->rec_pend = 0;  // kRecurrent: the recipe's begin at position 0 starts from a zero state
     m->ev_long_from = 0;
     if (m->state.hist) m->state.hist->clear();
@@ -267,7 +271,54 @@ void stbl_draft_stats(const stbl_model *m, uint64_t *hits, uint64_t *misses) {
     else *hits = *misses = 0;
 }
 
+// Fast prefill (core/pf_fast.cu): the layer-wise prefill's dense linears. mode 0: the exact kernels (bit for bit the decode
+// path); 1: the FP8 linears through tensor-core GEMMs; 2: every dense linear; < 0: no change. Returns the mode now in use.
+// STBL_PF_FAST at the first prefill sets it when this was not called. Between prefills only.
+int stbl_prefill_fast(stbl_model *m, int mode) {
+    (void)m;
+    if (mode >= 0) pff_set(mode);
+    return pff_mode();
+}
+
+// Cluster support: the listed experts read from another machine's drive over RDMA into free cache slots (core/cluster_load.cu;
+// scripts/cluster/expertd.cpp serves them). where: "ADDR:PORT[,ADDR:PORT...]", the connections spread over them. Returns the experts
+// loaded, or -1; stats (if given) gets bytes moved, seconds, pieces.
+int stbl_cluster_netload(stbl_model *m, const char *where, const uint64_t *keys, int n, int threads, double *stats) {
+    try {
+        return cl_netload(m, where, keys, n, threads, stats);
+    } catch (const std::exception &e) {
+        m->err = e.what();
+        return -1;
+    }
+}
+
+// Cluster support: serve as an expert worker on addr:port until the head leaves (core/cluster.cu). The caller has warmed the
+// cache with the experts of its share. Returns 0, or -1.
+int stbl_cluster_serve(stbl_model *m, const char *addr, int port) {
+    try {
+        cl_serve(m, addr, port);
+        return 0;
+    } catch (const std::exception &e) {
+        m->err = e.what();
+        return -1;
+    }
+}
+
 void stbl_close(stbl_model *m) {
+    if (m && m->cl) cl_close(m);
+    if (m && !m->use_cnt.empty()) {  // STBL_USAGE_FILE: uint64 [layers][experts], this run's counts added to the file's
+        std::vector<uint64_t> old(m->use_cnt.size(), 0);
+        if (FILE *f = fopen(m->use_path.c_str(), "rb")) {
+            if (fread(old.data(), 8, old.size(), f) != old.size()) std::fill(old.begin(), old.end(), 0);
+            fclose(f);
+        }
+        for (size_t i = 0; i < old.size(); i++) old[i] += m->use_cnt[i];
+        if (FILE *f = fopen((m->use_path + ".part").c_str(), "wb")) {
+            const bool ok = fwrite(old.data(), 8, old.size(), f) == old.size();
+            fclose(f);
+            if (ok) rename((m->use_path + ".part").c_str(), m->use_path.c_str());
+        }
+    }
     if (m && m->head_screen && !m->hs_counts.empty()) {
         std::vector<int> v = m->hs_counts;
         std::sort(v.begin(), v.end());

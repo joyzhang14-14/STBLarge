@@ -232,6 +232,8 @@ def run(out_path, name, bench, lib_path, tokens=0):
     if tokens:  # --tokens：每轮生成上限再收紧（快速筛查；输出是完整跑法的前缀）
         cap = min(cap, tokens)
     ctx = -(-(sum(map(len, turns)) + len(turns) * (cap + 2) + 64) // 256) * 256
+    if os.environ.get("SUITE_CTX"):  # cluster support: a fixed context (a served setup's), at least what the sample needs
+        ctx = max(ctx, int(os.environ["SUITE_CTX"]))
     nospec = os.environ.get("SUITE_NOSPEC", "") not in ("", "0")  # SUITE_NOSPEC=1：不用草稿头，每轮只解一个 token（消融）
     if nospec:  # 不载入草稿头；输出头筛选照常（默认它跟着草稿头开）
         os.environ["STBL_DSPARK"] = "0"
@@ -420,6 +422,22 @@ def run(out_path, name, bench, lib_path, tokens=0):
 
     def top(row):  # 每个生成 token 存前两名 logit；筛选时只有第一名（top1）
         return row[:1].copy() if screen else np.sort(np.partition(row, -2)[-2:])[::-1].copy()
+    if os.environ.get("SUITE_WARM"):  # cluster support: the cache warmed from a key list (as a server's is from its manifest)
+        wk = json.load(open(os.environ["SUITE_WARM"]))
+        lib.stbl_cache_warm.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+        lib.stbl_cache_free_slots.argtypes = [ctypes.c_void_p]
+        tw, done = time.time(), 0
+        keep_free = int(os.environ.get("SUITE_WARM_FREE", "1100"))  # slots left for the prefill's pool and prefetches
+        for at in range(0, len(wk), 64):
+            room = lib.stbl_cache_free_slots(m) - keep_free
+            if room <= 0:
+                break
+            part = wk[at:at + min(64, room)]
+            k = lib.stbl_cache_warm(m, (ctypes.c_uint64 * len(part))(*part), len(part))
+            if k < 0:
+                break
+            done += k
+        print(f"suite: cache warmed with {done} experts in {time.time() - tw:.1f}s", flush=True)
     print(f"suite: {name} loaded in {time.time() - t0:.0f}s, ctx {ctx}, {len(turns)} turns, cap {cap}", flush=True)
 
     fed, gens, top2, stats, pending = [], [], [], [], []

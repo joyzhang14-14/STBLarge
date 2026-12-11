@@ -98,7 +98,10 @@ NurSlot &nur_assign(stbl_model *m, int s, int layer, int e, int uses);
 int nur_take(stbl_model *m);
 
 // An expert is in the cache or (STBL_NURSERY) the nursery.
-bool resident(const stbl_model *m, uint64_t key) { return m->ec.where.count(key) || m->nur_where.count(key); }
+bool resident(const stbl_model *m, uint64_t key) {
+    if (m->cl && cl_owns(m, (int)(key >> 32), (int)(uint32_t)key)) return true;  // cluster support: the worker's (never read here)
+    return m->ec.where.count(key) || m->nur_where.count(key);
+}
 
 // A prefetch's expert leaves the cache or the nursery, its slot free now or (abandoned reads) once its pieces have landed.
 void job_unmap(stbl_model *m, uint64_t key, const PfJob &jb, bool now) {

@@ -187,10 +187,14 @@ void pf_linear(stbl_model *m, PfState &p, const Linear &l, float *y, const float
             stbl_act_quant_fp8_to(p.xqs, x, n * l.k, m->st);
             xq = p.xqs;
         }
+        if (pff_linear(m, l, y, xq, n, round_out)) return;  // STBL_PF_FAST
         const void *mt = pf_mats(m, p, {{l.w, l.s, xq, nullptr, y, nullptr, n}});
         stbl_pf_tree(mt, 1, n, 0, p.tr, l.rows, l.k, l.k, l.rows, round_out, 0, m->st);
+        pff_check(m, l, y, xq, n, round_out);
     } else {
+        if (pff_linear(m, l, y, x, n, round_out)) return;  // STBL_PF_FAST=2
         stbl_pf_strided(y, l.w, l.type == DT_BF16 ? 1 : 0, nullptr, x, l.k, l.rows, l.rows, l.k, n, round_out, 0, m->st);
+        pff_check(m, l, y, x, n, round_out);
     }
 }
 
@@ -220,7 +224,12 @@ void pf_mark(stbl_model *m, PfState &p, int cat) {
     if (!p.timing) return;
     CK(cudaStreamSynchronize(m->st));
     const auto now = std::chrono::steady_clock::now();
-    p.t[cat] += std::chrono::duration<double>(now - p.t_last).count();
+    // cat < 8: the stage, as always. 8 .. 20: a finer part, whose time also goes to the stage it belongs to (the stage whose
+    // mark it would have reached), so the stages' line reads as it did before the parts were added.
+    static const int stage_of[21] = {0, 1, 2, 3, 4, 5, 6, 7, 4, 4, 4, 4, 0, 0, 0, 4, 4, 4, 4, 4, 4};
+    const double dt = std::chrono::duration<double>(now - p.t_last).count();
+    p.t[stage_of[cat]] += dt;
+    p.t2[cat] += dt;
     p.t_last = now;
 }
 
