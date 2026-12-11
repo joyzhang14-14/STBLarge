@@ -61,4 +61,4 @@ with 384, 512 and 288). It needs no measurement and gives the worker 38 to 42% o
 - **Counts are per forward, not per pair:** an expert routed by three positions of one forward counts once.
 - **One workload.** The usage came from the benchmark's samples; a split built from one kind of traffic was not tested on
   another kind beyond the 7 / 6 division above.
-- `split.py` has DeepSeek-V4.1-Flash's 40 layers and 384 experts written in.
+- `split.py` reads the layer and expert counts from the model's `config.json` (`--model`); its slot defaults (5,300 on the worker, 5,390 on the head) are DeepSeek-V4.1-Flash's on two 128 GB machines.

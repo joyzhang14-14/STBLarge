@@ -5,15 +5,24 @@ A trace is bare int32: for each forward pass, for each layer, n positions x K ro
 (SUITE_NOSPEC=1) decodes one position a pass; a prompt under 64 tokens goes in through the decode path, 8 positions a
 pass. So a trace of P prompt tokens and G decoded positions is passes of 8, 8, ..., P % 8, then G passes of 1.
 
-Usage: replay.py NAME:PROMPT_TOKENS:FILE [...]  (the traces are replayed one after another, the cache kept between them)
+Usage: replay.py --model MODEL_DIR NAME:PROMPT_TOKENS:FILE [...]  (the traces are replayed one after another, the cache kept
+between them; MODEL_DIR/config.json gives the layer, routed-expert and top-k counts). The cache sizes in main() and SLOT_MIB
+are those of the author's DeepSeek-V4.1-Flash runs.
 """
+import json
+import os
 import sys
 from collections import OrderedDict, Counter
 
 import numpy as np
 
-LAYERS, K, EXPERTS = 40, 6, 384
-SLOT_MIB = 17.9
+if sys.argv[1:2] != ["--model"] or len(sys.argv) < 3:
+    sys.exit("replay.py: --model MODEL_DIR first (its config.json gives the layer, expert and top-k counts)")
+_cfg = json.load(open(os.path.join(sys.argv[2], "config.json")))
+_cfg = _cfg.get("text_config", _cfg)
+LAYERS, K, EXPERTS = _cfg["num_hidden_layers"], _cfg["num_experts_per_tok"], _cfg["n_routed_experts"]
+del sys.argv[1:3]
+SLOT_MIB = 17.9  # DeepSeek-V4.1-Flash's expert slot
 
 
 def passes(path, prompt):
