@@ -45,22 +45,32 @@ __global__ void k_pff_round(float *y, size_t n) {
     if (i < n) y[i] = __bfloat162float(__float2bfloat16_rn(y[i]));
 }
 
-// mode: 0 the exact kernels, 1 / 2 as above; sets up cuBLAS and the arena the first time a fast mode is asked for.
+// A mode other than 0, 1, 2 is refused (STBL_PF_FAST, stbl_prefill_fast, a split prefill's peer).
+void pff_valid(int mode) {
+    if (mode < 0 || mode > 2)
+        throw std::runtime_error("STBL_PF_FAST=" + std::to_string(mode) + ": not a mode (0 exact, 1 the FP8 linears, 2 every dense linear)");
+}
+
+// mode: 0 the exact kernels, 1 / 2 as above; sets up cuBLAS and the arena the first time a fast mode is asked for. A fast mode
+// that cannot start stops with the reason (the mode stays as it was): it does not fall back to the exact kernels.
 void pff_set(int mode) {
-    g_pff.mode = mode;
-    {
-        if (g_pff.mode && !g_pff.h) {
-            const char *g = getenv("STBL_PF_FAST_GIB");
-            g_pff.cap = (size_t)((g && g[0] ? atof(g) : 2.0) * (1 << 30));
-            if (cublasCreate(&g_pff.h) != CUBLAS_STATUS_SUCCESS || cudaMalloc(&g_pff.arena, g_pff.cap) != cudaSuccess) {
-                fprintf(stderr, "stbl: STBL_PF_FAST: no cuBLAS or no memory for its arena: off\n");
-                g_pff.mode = 0;
-            } else {
-                fprintf(stderr, "stbl: STBL_PF_FAST=%d: the prefill's dense linears through tensor-core GEMMs (not bit for bit the decode "
-                        "path; arena %.1f GiB)\n", g_pff.mode, g_pff.cap / (double)(1 << 30));
-            }
+    pff_valid(mode);
+    if (mode && !g_pff.h) {
+        const char *g = getenv("STBL_PF_FAST_GIB");
+        const size_t cap = (size_t)((g && g[0] ? atof(g) : 2.0) * (1 << 30));
+        cublasHandle_t h = nullptr;
+        if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("STBL_PF_FAST: cuBLAS did not start");
+        if (cudaMalloc(&g_pff.arena, cap) != cudaSuccess) {
+            cudaGetLastError();
+            char why[160];
+            snprintf(why, sizeof why, "STBL_PF_FAST: no device memory for its %.1f GiB arena (STBL_PF_FAST_GIB)", cap / (double)(1 << 30));
+            throw std::runtime_error(why);
         }
+        g_pff.h = h, g_pff.cap = cap;
+        fprintf(stderr, "stbl: STBL_PF_FAST=%d: the prefill's dense linears through tensor-core GEMMs (not bit for bit the decode "
+                "path; arena %.1f GiB)\n", mode, g_pff.cap / (double)(1 << 30));
     }
+    g_pff.mode = mode;
 }
 
 int pff_mode() {
@@ -215,11 +225,17 @@ void pff_check(stbl_model *m, const Linear &l, const float *y, const float *x, i
     CK(cudaFree(t));
 }
 #else  // built without the headers: the mode is refused, everything else runs as before
+void pff_valid(int mode) {
+    if (mode < 0 || mode > 2)
+        throw std::runtime_error("STBL_PF_FAST=" + std::to_string(mode) + ": not a mode (0 exact, 1 the FP8 linears, 2 every dense linear)");
+}
 void pff_set(int mode) {
+    pff_valid(mode);
     if (mode > 0) throw std::runtime_error("STBL_PF_FAST: " "this build has no fast prefill: cublas_v2.h was not found when it was compiled");
 }
 int pff_mode() {
     static const int env = [] { const char *e = getenv("STBL_PF_FAST"); return e && e[0] ? atoi(e) : 0; }();
+    pff_valid(env);
     if (env > 0) throw std::runtime_error("STBL_PF_FAST: " "this build has no fast prefill: cublas_v2.h was not found when it was compiled");
     return 0;
 }
