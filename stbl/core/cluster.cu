@@ -304,6 +304,10 @@ int cl_compute(stbl_model *m, Cluster &c, const ClMsg &h, const float *xq_host, 
 // The worker's loop: one head at a time; when a head says goodbye or its link drops, the worker waits for the next. Its share
 // is the main layers' experts its cache holds now (the caller filled it).
 void cl_serve(stbl_model *m, const char *addr, int port) {
+    const std::string a(addr ? addr : "");
+    if (a.empty() || a == "0.0.0.0" || a == "::" || a == "[::]" || a == "*")  // the port has no authentication: one interface only
+        throw std::runtime_error("stbl_cluster_serve: give the address of the link to the head, not " + (a.empty() ? std::string("none") : a) +
+                                 ": the worker's port has no authentication");
     Cluster *c = new Cluster();
     m->cl = c;
     c->worker = true;
@@ -323,7 +327,8 @@ void cl_serve(stbl_model *m, const char *addr, int port) {
     rdma_freeaddrinfo(res);
     if (rc) cl_fail("creating the listening endpoint");
     if (rdma_listen(c->listen, 1)) cl_fail("listening");
-    fprintf(stderr, "stbl: cluster worker: %d of %d routed experts, listening on %s:%d\n", c->owned, m->c.layers * m->c.experts, addr, port);
+    fprintf(stderr, "stbl: cluster worker: %d of %d routed experts, listening on %s:%d (no authentication: whatever reaches this address "
+            "can use the worker)\n", c->owned, m->c.layers * m->c.experts, addr, port);
   for (;;) {  // a head
     if (rdma_get_request(c->listen, &c->id)) cl_fail("taking a connection");
     try {  // a head that fails (a dropped link, a bad message) is closed; the worker waits for the next
