@@ -3281,12 +3281,12 @@ def check_endpoint_keys(ckpt):
     # a value that changes something for each REFUSED key, and a word of the field its 400 must name
     BAD = {("responses", "response_format"): ({"type": "json_object"}, "text.format"), ("responses", "logprobs"): (True, "include"),
            ("responses", "n"): (2, "n requests"), ("responses", "max_tokens"): (8, "max_output_tokens"),
-           ("responses", "max_completion_tokens"): (8, "max_output_tokens"), ("responses", "reasoning_effort"): ("low", "reasoning"),
+           ("responses", "reasoning_effort"): ("low", "reasoning"),
            ("responses", "stop_sequences"): (["3"], "stop"),
            ("messages", "stop"): (["3"], "stop_sequences"), ("messages", "chat_template_kwargs"): ({"enable_thinking": True}, "thinking"),
            ("messages", "thinking_budget"): (8, "budget_tokens"), ("messages", "logprobs"): (True, "/v1/chat/completions"),
            ("messages", "top_logprobs"): (2, "/v1/chat/completions"), ("messages", "n"): (2, "n requests"),
-           ("messages", "max_completion_tokens"): (8, "max_tokens"), ("messages", "parallel_tool_calls"): (False, "disable_parallel_tool_use")}
+           ("messages", "parallel_tool_calls"): (False, "disable_parallel_tool_use")}
     table = [(ep, k) for ep, keys in responses_api.REFUSED.items() for k in keys]
     say("endpoint_keys.table_covered", sorted(BAD) == sorted(table) and responses_api.MAPPED["messages"] == (
         "response_format", "reasoning_effort", "output_format", "output_config") and not responses_api.MAPPED["responses"],
@@ -3463,7 +3463,7 @@ def check_anthropic_effort(ckpt):
     import http.client
     import responses_api
     bad = {"stop": ["3"], "chat_template_kwargs": {"enable_thinking": True}, "thinking_budget": 8, "logprobs": True, "top_logprobs": 2,
-           "n": 2, "max_completion_tokens": 8, "parallel_tool_calls": False}
+           "n": 2, "parallel_tool_calls": False}
     cases = {k: {k: v} for k, v in bad.items()}
     cases.update({"effort huge": {"output_config": {"effort": "huge"}}, "output_format text": {"output_format": {"type": "text"}},
                   "format and response_format": {"output_config": {"format": {"type": "json_schema", "schema": {"type": "object"}}},
@@ -5055,15 +5055,20 @@ def check_stream_end(ckpt):
         spinning(stub, st1)
         caught("stream.heartbeat_zero_spins", st1.calls > 1000, f"{st1.calls} waits")
 
-        # max_completion_tokens: chat (and completions) take it; Anthropic and Responses name their own field
+        # max_completion_tokens (what an OpenAI client sends, chat's name): every endpoint takes it as the output limit when its
+        # own field is not given (Anthropic's max_tokens, Responses' max_output_tokens); its own field, when given, is the limit
         c1, r1 = h.post("/v1/chat/completions", {"messages": u, "max_completion_tokens": 5})
         c2, r2 = h.post("/v1/completions", {"prompt": "hello", "max_completion_tokens": 5})
-        c3, r3 = h.post("/v1/messages", {"messages": u, "max_tokens": 5, "max_completion_tokens": 5})
+        c3, r3 = h.post("/v1/messages", {"messages": u, "max_completion_tokens": 5})
         c4, r4 = h.post("/v1/responses", {"input": "hello", "max_completion_tokens": 5})
+        c5, r5 = h.post("/v1/messages", {"messages": u, "max_tokens": 3, "max_completion_tokens": 9})
+        c6, r6 = h.post("/v1/responses", {"input": "hello", "max_output_tokens": 3, "max_completion_tokens": 9})
         ok = (c1 == 200 and r1["usage"]["completion_tokens"] <= 5 and c2 == 200 and r2["usage"]["completion_tokens"] <= 5
-              and c3 == 400 and "max_tokens" in r3["error"]["message"] and c4 == 400 and "max_output_tokens" in r4["error"]["message"])
+              and c3 == 200 and r3["usage"]["output_tokens"] == 5 and c4 == 200 and r4["usage"]["output_tokens"] == 5
+              and r4.get("max_output_tokens") == 5 and c5 == 200 and r5["usage"]["output_tokens"] == 3 and c6 == 200
+              and r6["usage"]["output_tokens"] == 3)
         say("stream.max_completion_tokens", ok, f"chat {c1} {r1.get('usage', {}).get('completion_tokens')}, completions {c2}, "
-            f"messages {c3} {str(r3)[:90]}, responses {c4} {str(r4)[:90]}")
+            f"messages {c3} {str(r3.get('usage'))[:90]}, responses {c4} {str(r4.get('usage'))[:90]}, own field first {c5} {c6}")
     finally:
         serve.Handler.heartbeat_s = keep_hb
         script(eng, None)

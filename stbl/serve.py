@@ -53,8 +53,9 @@ POST /v1/messages (Anthropic Messages API: system, messages with text / tool_use
 tool_choice, stop_sequences, temperature / top_p / top_k, output_config format (or output_format) json_schema and effort (as
 the template's level: TEMPLATE_EFFORTS), stream; serve's own keys as on /v1/responses: seed, min_p, penalties, DRY / XTC /
 mirostat, structured outputs, ...; chat's response_format and reasoning_effort) and /v1/messages/count_tokens go through the
-same chat path. The keys of other APIs with a field here (stop, chat_template_kwargs, thinking_budget, max_completion_tokens,
-parallel_tool_calls), log probabilities and n above 1 are a 400 that says what to send (responses_api.REFUSED); a key none of
+same chat path; chat's max_completion_tokens is the output limit when max_tokens is not given. The keys of other APIs with a
+field here (stop, chat_template_kwargs, thinking_budget, parallel_tool_calls), log probabilities and n above 1 are a 400 that
+says what to send (responses_api.REFUSED); a key none of
 its tables knows is ignored. Decoding is greedy unless the request has a temperature
 (>= 1e-5): then it samples (Sampler; top_k, top_p, seed; the response's "stbl" gives the seed used), verifying the same drafts,
 and its output for a seed does not depend on them (with a library that has stbl_sample_gpu, each verified position's few
@@ -2678,7 +2679,8 @@ class Handler(BaseHTTPRequestHandler):
         opts, think = anthropic_request(eng, req)  # the MAPPED keys are read there and here, CHAT_KEYS passed on below
         rf = anthropic_format(req)
         msgs, tools = from_anthropic(req)
-        creq = {"messages": msgs, "tools": tools, "max_tokens": req.get("max_tokens"), "thinking_mode": think,
+        limit = req.get("max_tokens") if req.get("max_tokens") is not None else req.get("max_completion_tokens")  # (chat's name too)
+        creq = {"messages": msgs, "tools": tools, "max_tokens": limit, "thinking_mode": think,
                 "draft_accept_ratio": req.get("draft_accept_ratio"), "stream": stream, **opts,
                 **({"response_format": rf} if rf is not None else {})}
         for k in (*responses_api.CHAT_KEYS, "response_format"):  # serve's own keys, as on /v1/responses, and chat's response_format

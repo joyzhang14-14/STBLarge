@@ -24,8 +24,9 @@ Request fields taken:
   metadata, user, prompt_cache_key, safety_identifier, service_tier, include, stream_options: taken, echoed or ignored
 serve's own keys go through as on chat (seed, top_k, min_p, stop, penalties, DRY / XTC / mirostat, logit_bias,
 chat_template_kwargs, structured_outputs, guided_*, grammar, json_schema, ...: CHAT_KEYS). The keys of other APIs with a field
-here (response_format, logprobs, max_tokens, max_completion_tokens, reasoning_effort, stop_sequences) and n above 1 are a 400
-that says what to send (REFUSED); a key none of these tables knows is ignored.
+here (response_format, logprobs, max_tokens, reasoning_effort, stop_sequences) and n above 1 are a 400 that says what to send
+(REFUSED); max_completion_tokens (chat's) is the output limit when max_output_tokens is not given; a key none of these tables
+knows is ignored.
 A 400 names what is not taken: tool_choice allowed_tools and the built-in tools' forms, background, conversation, prompt,
 input_file parts, item types without a chat form (built-in tool calls in the input are history only: skipped).
 """
@@ -56,7 +57,6 @@ REFUSED = {
         "logprobs": ((False, 0), 'gives log probabilities with include ["message.output_text.logprobs"] and top_logprobs; send those'),
         "n": ((1,), "gives one response; send n requests, or ask /v1/chat/completions for n choices"),
         "max_tokens": ((), "takes the output limit as max_output_tokens; send it there"),
-        "max_completion_tokens": ((), "takes the output limit as max_output_tokens; send it there"),
         "reasoning_effort": ((), 'takes the effort as reasoning {"effort": ...}; send it there'),
         "stop_sequences": (([],), "takes stop strings as stop; send them there"),
     },
@@ -68,11 +68,15 @@ REFUSED = {
         "logprobs": ((False, 0), NO_LOGPROBS),
         "top_logprobs": ((0,), NO_LOGPROBS),
         "n": ((1,), "gives one message; send n requests, or ask /v1/chat/completions for n choices"),
-        "max_completion_tokens": ((), "takes the output limit as max_tokens; send it there"),
         "parallel_tool_calls": ((True,), 'takes it as tool_choice {"type": "auto" | "any" | "tool", "disable_parallel_tool_use": true}; '
                                 "send it there"),
     },
 }
+
+
+def out_limit(req):
+    """A Responses request's output limit: max_output_tokens, else chat's max_completion_tokens (None: neither)."""
+    return req.get("max_output_tokens") if req.get("max_output_tokens") is not None else req.get("max_completion_tokens")
 
 
 def refuse_known(endpoint, req):
@@ -353,7 +357,7 @@ def to_chat(req, store, tm, dev="system"):
             chat["chat_template_kwargs"] = {"enable_thinking": False}
         elif e is not None:
             chat["reasoning_effort"] = e
-    for k, v in (("max_tokens", req.get("max_output_tokens")), ("temperature", req.get("temperature")), ("top_p", req.get("top_p"))):
+    for k, v in (("max_tokens", out_limit(req)), ("temperature", req.get("temperature")), ("top_p", req.get("top_p"))):
         if v is not None:
             chat[k] = v
     k = req.get("top_logprobs")
@@ -504,7 +508,7 @@ def assistant_of(items):
 def shell(req, rid, created, model, tm):
     """The response object's fields that echo the request (status in_progress, no output yet; the tools taken)."""
     return {"id": rid, "object": "response", "created_at": created, "status": "in_progress", "error": None, "incomplete_details": None,
-            "instructions": req.get("instructions"), "max_output_tokens": req.get("max_output_tokens"), "model": model,
+            "instructions": req.get("instructions"), "max_output_tokens": out_limit(req), "model": model,
             "output": [], "parallel_tool_calls": req.get("parallel_tool_calls", True), "previous_response_id": req.get("previous_response_id"),
             "reasoning": {"effort": (req.get("reasoning") or {}).get("effort"), "summary": (req.get("reasoning") or {}).get("summary")},
             "store": req.get("store", True), "temperature": req.get("temperature"), "text": req.get("text") or {"format": {"type": "text"}},
