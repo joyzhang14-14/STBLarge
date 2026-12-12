@@ -4,6 +4,7 @@
                  [--hidethinking] [--verbose] [--format json] [--no-download] [--no-convert]
   stblarge serve [MODEL] [--host H] [--port P] [--reserve GIB] [--ctx N] [--no-download] [--no-convert] [other serve.py options]
   stblarge list
+  stblarge doctor [MODEL] [--json]
   stblarge convert [MODEL] [--revision REV]
   stblarge ent-convert [MODEL] [--out DIR] [--threads N] [--min-free-gb G]
   stblarge f12-convert [MODEL] [--out DIR] [--threads N] [--min-free-gb G]
@@ -18,8 +19,8 @@ gets those files alone; otherwise the model is downloaded (a rerun resumes). `ru
 copies the model's recipe lists (model.json "convert", beside the checkpoint) that are not made yet; a stopped conversion goes
 on from where it stopped. Both check the free space first and say what they found. --no-download / --no-convert turn either
 off. `run` with a prompt answers it and exits; without one it is a chat in the terminal (chat_cli.py; /? lists its
-commands). `stblarge list` shows the models on this machine and whether each is ready. `convert` makes the copies ahead of
-time.
+commands). `stblarge list` shows the models on this machine and whether each is ready. `stblarge doctor` checks the machine
+(and MODEL's files) for what the engine needs and changes nothing (doctor.py). `convert` makes the copies ahead of time.
 """
 
 import argparse
@@ -1012,13 +1013,14 @@ def setup(cmd):
     HF_HUB_DISABLE_XET is set (huggingface_hub reads it when it is imported), and, for a command that opens the engine library,
     the locked-memory soft limit raised to the hard one (run.raise_memlock)."""
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-    if cmd != "list":
+    if cmd not in ("list", "doctor"):  # doctor reports the limits as they are
         import run
         run.raise_memlock()
 
 
 def main():
     cmds = {"serve": serve, "run": chat, "list": list_models, "convert": convert_model, "f12-convert": lambda a: convert("f12", a),
+            "doctor": lambda a: sys.exit(__import__("doctor").main(a)),
             "f11-convert": lambda a: convert("f11", a),
             "ent-convert": lambda a: convert("ent", a), "entx-convert": entx_convert}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
