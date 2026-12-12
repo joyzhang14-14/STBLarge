@@ -59,8 +59,10 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
     std::unordered_map<uint64_t, std::pair<int, std::shared_ptr<PfReader::Job>>> pooled;  // key -> (slot, read)
     PfReader rd;
     rd.th = std::thread(pf_reader_loop, m, &rd);
+    bool pf_remote = false;  // cluster support: this pass is split, so the worker computes the routed experts it holds
     auto queue_read = [&](int layer, int e, bool ahead) {  // false: no free slot
         const uint64_t key = (uint64_t)layer << 32 | (uint32_t)e;
+        if (pf_remote && cl_owns(m, layer, e)) return true;  // cluster support: the worker computes it
         if (pooled.count(key) || m->ec.where.count(key)) return true;
         if (!avail()) return false;
         int slot;
@@ -157,16 +159,29 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
         pool_free.push_back(s);
     };
     std::vector<float> dbg_x;  // STBL_DUMP_MOE: the layer's router inputs
+    const int split = cl_pf_begin(m, p, n);  // cluster support (core/cluster_pf.cu): rows [split, n) are the worker's
+    pf_remote = split < n;
     try {
         for (int il = 0; il < c.layers; il++) {
             Layer &l = m->L[il];
+            pff_layer(m);  // STBL_PF_FAST
+            const bool sp = split < n && l.kind == LayerKind::kMoE;
             // ---- stage 1, sub-chunk by sub-chunk: the recipe's front half (the FFN input into p.xn), the routers, its shared FFN
             m->recipe->pf_layer(m, p, il, n);
+            if (sp) cl_pf_export(m, p, il, n);
             for (int j0 = 0; j0 < n; j0 += S) {
                 const int sn = std::min(S, n - j0);
+                if (sp && j0 >= split) {  // the worker's rows: only the draft head's view of their input here
+                    if (m->drafter && j0 + sn > m->drafter->pf_first_row(n)) {
+                        m->recipe->pf_input(m, p, il, j0, sn, n);
+                        m->drafter->pf_layer_input(m, p, il, j0, sn, n);
+                    }
+                    continue;
+                }
                 m->recipe->pf_input(m, p, il, j0, sn, n);
                 if (m->drafter) m->drafter->pf_layer_input(m, p, il, j0, sn, n);
                 m->recipe->pf_front(m, p, il, j0, sn, n);
+                if (sp) cl_pf_stash(m, p, j0, sn);  // cluster support: the worker's routed experts read this row's input too
                 if (l.kind == LayerKind::kDense) {  // its FFN instead of the routers and the shared FFN
                     m->recipe->pf_dense(m, p, il, j0, sn);
                     continue;
@@ -185,8 +200,10 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
                     else stbl_pf_strided(p.router2, nx.gate_w, 0, nullptr, p.xn, c.dim, E, E, c.dim, sn, 0, 0, m->st);
                     CK(cudaMemcpyAsync(p.scores2_h + (size_t)j0 * E, p.router2, (size_t)sn * E * 4, cudaMemcpyDeviceToHost, m->st));
                 }
+                pf_mark(m, p, 9);
                 m->recipe->pf_shared(m, p, il, j0, sn);
             }
+            if (sp) cl_pf_import(m, p, il, n, split);
             pf_write_state(m, p, il, n);
             pf_sync(m, p);  // the router scores are on the host
             m->ds_tick++;  // the kernels of the layers before have run: their cached experts may be evicted again
@@ -374,8 +391,13 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
                                              "cache's " + std::to_string(m->ec.slots) + "); it needs at least 1: a larger " +
                                              "STBL_CACHE_MAX_GIB, or STBL_PREFILL_LAYERWISE=0");
             };
+            std::vector<int> rem;  // cluster support: the worker's experts among them
             for (int e : need) {
                 const uint64_t key = (uint64_t)il << 32 | (uint32_t)e;
+                if (sp && cl_owns(m, il, e)) {
+                    rem.push_back(e), ran[e] = 1;
+                    continue;
+                }
                 auto it = m->ec.where.find(key);
                 if (it != m->ec.where.end()) {
                     m->ec.lru.splice(m->ec.lru.begin(), m->ec.lru, it->second.second);
@@ -466,6 +488,7 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
                 }
             }
             pf_mark(m, p, 6);
+            if (!rem.empty()) cl_pf_exp_send(m, p, il, split, rem, by, wpair);
             // experts already in place first, then the rest in read order
             std::vector<int> ready, later;
             for (int e : need)
@@ -473,6 +496,7 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
             run(ready);
             pf_mark(m, p, 7);
             run(later);
+            if (!rem.empty()) cl_pf_exp_recv(m, p, il);
             pf_mark(m, p, 7);
             // the experts' sum with the shared FFN's output, then the recipe's back half (the stream for the next layer)
             for (int j0 = 0; j0 < n; j0 += S) {
@@ -488,9 +512,10 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
                 m->recipe->pf_back(m, p, il, j0, sn);
             }
             m->recipe->pf_layer_end(m, p, il);
-            pf_mark(m, p, 4);
+            pf_mark(m, p, 11);
         }
     } catch (...) {
+        if (split < n) cl_pf_end(m, P0, n, false);
         finish();
         m->recipe->pf_end(m, p, false);
         throw;
@@ -550,6 +575,7 @@ int pf_pass(stbl_model *m, PfState &p, const int *tokens, int n, float *logits_o
     m->undo.clear(), m->undo_used = 0, m->batch_n = 0;
     m->rec_pend = 0;  // kRecurrent: the pass folded the last forward's positions and committed its own
     if (m->drafter) m->drafter->pf_end(m, p, n);
+    if (split < n) cl_pf_end(m, P0, n, true);  // cluster support: the worker's sequence moves with the head's
     m->pos = P0 + n;
     m->batch_pos0 = m->pos;
     return scr >= 0 ? scr : (int)(std::max_element(lg.begin(), lg.end()) - lg.begin());
@@ -593,6 +619,11 @@ int prefill(stbl_model *m, const int *tokens, int n, float *logits) {
         for (int i = 0; i < 8; i++) fprintf(stderr, " %s %.2fs", nm[i], p->t[i]);
         fprintf(stderr, "\n");
         std::fill(p->t, p->t + 8, 0.0);
+        const char *nm2[21] = {"hc pre+norm (attn)", "attn products", "compressor/indexer", "sparse attn", "other dense", "sync", "routing/reads queued", "experts", "hb store", "routers", "shared expert", "moe sum/back", "input from hb", "engram", "mixes (attn)", "rope+quant of attn out", "wo_a", "wo_b", "hc_post", "mixes (ffn)", "hc pre+norm (ffn)"};
+        fprintf(stderr, "stbl: prefill %d positions, parts:", n);  // a line of its own: the line above is read by scripts
+        for (int i = 0; i < 21; i++) fprintf(stderr, " %s %.2fs |", nm2[i], p->t2[i]);
+        fprintf(stderr, "\n");
+        std::fill(p->t2, p->t2 + 21, 0.0);
     }
     return last;
 }

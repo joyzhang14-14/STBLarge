@@ -219,6 +219,7 @@ class DsDrafter : public Drafter {
     void flush(stbl_model *m) override { ds_flush(m); }
     void sync(stbl_model *m) override { ds_->ds_pos = m->pos; }
     // the prefill's: the last 128 positions' target-layer inputs (DsPf::mh), their windows written after the pass
+    int pf_first_row(int n) const override { return std::max(0, n - 128); }  // cluster support: what pf_layer_input reads
     void pf_layer_input(stbl_model *m, PfState &p, int il, int j0, int sn, int n) override {
         const Cfg &c = m->c;
         const size_t H = (size_t)c.hc * c.dim;

@@ -121,6 +121,7 @@ void state_load(stbl_model *m, const void *src, size_t len) {
     CK(cudaStreamSynchronize(m->st));
     m->ev_off += m->pos - pos;  // the eviction clock carries on
     m->pos = (int)pos;
+    m->seq_epoch++;  // cluster support: another sequence's state
     m->batch_pos0 = m->pos, m->batch_n = 0;
     m->undo.clear(), m->undo_used = 0;
     m->rec_pend = 0;  // kRecurrent: saved folded

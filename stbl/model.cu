@@ -199,6 +199,7 @@
 // pick among them, mapped back to keys (stbl_pf_index_cand); the picks are those of the masked full row, bit for bit.
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include "core/optlib.h"  // cuBLAS when its header is here (STBL_PF_FAST): opened at run time, never linked
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/io_uring.h>
@@ -215,6 +216,7 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include "core/optlib_rdma.h"  // librdmacm / libibverbs when their headers are here (the two-machine modes)
 
 #include <algorithm>
 #include <atomic>
@@ -276,11 +278,15 @@ namespace {
 #include "build/models.gen.cuh"
 
 }  // namespace
+#include "core/optlib.cu"  // the optional libraries' loader and forwarders (file scope)
+#include "core/optlib_rdma.cu"
 #include "core/engine.h"
+#include "core/cluster.h"  // cluster support: the expert worker
 
 namespace {
 #define STBL_MODEL_PART STBL_PART_ACCESS
 #include "build/models.gen.cuh"
+#include "core/cluster.cu"
 #include "core/engine_upload.cu"
 #define STBL_MODEL_PART STBL_PART_UPLOAD
 #include "build/models.gen.cuh"
@@ -293,6 +299,7 @@ namespace {
 #include "core/experimental.cu"
 #define STBL_MODEL_PART STBL_PART_MOE
 #include "build/models.gen.cuh"
+#include "core/cluster_load.cu"  // cluster support: a worker's cache filled over RDMA
 #include "core/moe_sched.cu"
 #include "core/draft_moe.cu"  // a draft head's MoE layer through the core's cache (group_moe)
 #define STBL_MODEL_PART STBL_PART_ATTN

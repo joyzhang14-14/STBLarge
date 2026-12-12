@@ -326,6 +326,8 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
             if (std::find(routed_all.begin(), routed_all.end(), e) == routed_all.end()) routed_all.push_back(e);
     }
     m->last_route = order[n - 1];
+    if (!m->use_cnt.empty())  // cluster support: STBL_USAGE_FILE
+        for (int e : routed_all) m->use_cnt[(size_t)il * E + e]++;
     if (m->spec) spec_record(m, il, n, sc, order);
     if (m->cost_ready && n > 1) {  // STBL_COSTLOG: uncached experts each position adds
         std::vector<int> seen;
@@ -554,15 +556,38 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     std::vector<std::shared_ptr<PfJob>> pending(U);
     std::vector<size_t> pfrom(U + 1, 0);  // STBL_EXPERT_EARLY: expert u's demand pieces are ps[pfrom[u] .. pfrom[u + 1])
     const uint64_t miss0 = m->blk[0];  // stbl_guess_stats: this layer's misses
+    std::vector<char> remote(U, 0);  // cluster support: the worker computes this expert's pairs (core/cluster.h)
+    bool any_remote = false;
     for (int u = 0; u < U; u++) {
         pfrom[u] = ps.size();
+        if (cl_owns(m, il, routed_all[u])) {
+            remote[u] = 1, any_remote = true, ew[u] = nullptr;
+            m->cl->uses++;
+            continue;
+        }
         missing[u] = expert(m, il, routed_all[u], ps, &ew[u], &pending[u], true) != 0;
     }
+    // what the stall-time guess and the wave must leave out of this layer's partial sum: the experts read now, and the
+    // worker's (their rows arrive at the end)
+    std::vector<char> absent = missing;
+    for (int u = 0; u < U; u++) absent[u] = absent[u] || remote[u];
     const uint64_t gl_miss = m->blk[0] - miss0;
     pfrom[U] = ps.size();
     const ExpertOp &xo = *l.xop;  // the routed experts' arithmetic
     const int XW = c.xw;          // their width
     if (!m->recipe->expert_input_ready(m, il)) xo.in_quant(m->moe_xq, m->recipe->expert_input(m, il, x, n), n * XW, m->st);
+    if (any_remote) {  // cluster support: the worker's pairs, in (expert, position, rank) order
+        std::vector<ClPair> cp;
+        for (int u = 0; u < U; u++) {
+            if (!remote[u]) continue;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < K; i++)
+                    if (order[j][i] == routed_all[u])
+                        cp.push_back(ClPair{(uint16_t)j, (uint16_t)i, (uint32_t)routed_all[u],
+                                            route_weight(c.router, sc[(size_t)j * E + order[j][i]], sum[j])});
+        }
+        cl_stage(m, il, n, std::move(cp));
+    }
     // matrices 2: gate and up in matrix 0 (2 inter rows), down in matrix 1; kOnOutput: the weights go to sum, not act
     const bool two = xo.matrices == 2, onout = xo.at == WeightAt::kOnOutput;
     const uint64_t up = l.xs.mat_at[1], down = l.xs.mat_at[xo.matrices - 1];
@@ -649,7 +674,7 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
         }
         std::vector<int> us;
         for (int u = 0; u < U; u++)
-            if ((bool)missing[u] == want && !wdone[u]) us.push_back(u);
+            if ((bool)missing[u] == want && !wdone[u] && !remote[u]) us.push_back(u);
         run_set(us);
     };
     std::unique_ptr<std::atomic<int>[]> eleft(xe ? new std::atomic<int>[2 * U] : nullptr);  // pieces, gate / up pieces not landed
@@ -736,8 +761,9 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     const std::vector<float> wsp = onout ? onout_weights(m, il, sc, order, sum) : std::vector<float>();  // the guesses' sums
     if (m->spec && il + 1 < c.layers) {
         if (pred_due) make_pred();
-        spec_guess(m, il, n, sc, order, routed_all, missing, onout ? wsp.data() : nullptr);
+        spec_guess(m, il, n, sc, order, routed_all, absent, onout ? wsp.data() : nullptr);
     }
+    if (any_remote) cl_pump(m, false);
     auto read_ms = [&] {  // STBL_SPEC_WAIT: the reads this layer waits for at the drive's speed D (core/calib.cu)
         size_t pcs = ps.size();
         for (auto &jb : pending)
@@ -826,6 +852,7 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     };
     auto wait_reads = [&](UrWait &w) {
         while (w.left.load()) {
+            if (any_remote) cl_pump(m, false);
             launch_ready();
             svc();
             std::this_thread::yield();
@@ -870,7 +897,7 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     auto on_time = [&] {  // the guess's scores are in: its prefetches
         if (sp_done || cudaEventQuery(m->sp_t1) != cudaSuccess) return false;
         m->sp_pf[0]++, spec_issue(), trace_ev(m, 'G', il, 1);
-        if (m->wave) wave_launch(m, il, n, order, routed_all, missing);
+        if (m->wave) wave_launch(m, il, n, order, routed_all, absent);
         m->sp_host_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - q0).count();
         if (m->spec_wait_auto) m->spec_wait = std::max(0.5f, m->spec_wait - 0.025f);  // on time: a little lower
         return true;
@@ -879,10 +906,11 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
         UrWait w;
         uring_submit(m, ps, w, xe ? &per : nullptr, xe ? &per3 : nullptr);
         q0 = std::chrono::steady_clock::now();
-        spec_launch(m, il, n, order, routed_all, missing, onout ? wsp.data() : nullptr);
+        spec_launch(m, il, n, order, routed_all, absent, onout ? wsp.data() : nullptr);
         trace_ev(m, 'S', il, (int)std::min<long>(32767, std::chrono::duration_cast<std::chrono::microseconds>(
                                                                std::chrono::steady_clock::now() - q0).count()));
         while (w.left.load()) {
+            if (any_remote) cl_pump(m, false);
             if (!on_time()) {
                 launch_ready();
                 svc();
@@ -936,6 +964,7 @@ void moe(stbl_model *m, int il, const float *x, float *out, int n) {
     if (!early && (!spf || m->spec_stale || !sp_done) && !hold) prefetch_next();
     mark(m, T_EXPERT);
     run_experts(true);
+    if (any_remote) cl_finish(m, il);  // cluster support: the worker's rows into moe_eo
     std::vector<float> wk;  // kOnOutput: the routing weights [n][K]
     std::vector<int> ids;   // sum_ids: the routed experts [n][K]
     for (int j = 0; j < n && (onout || xo.sum_ids); j++)

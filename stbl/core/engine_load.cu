@@ -196,7 +196,9 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         // kHostPerPos bytes per position of ctx); the KV buffers of ctx are allocated above, so MemAvailable already lacks them.
         // STBL_CACHE_RESERVE_GIB more for host buffers the caller will fill later (serve.py: its saved sessions).
         const char *hr = getenv("STBL_CACHE_HEADROOM_GIB"), *rs = getenv("STBL_CACHE_RESERVE_GIB");
-        const double head = (hr && hr[0] ? atof(hr) : kTurboBaseGiB + (double)ctx * kHostPerPos / (1LL << 30)) + (rs && rs[0] ? atof(rs) : 0.0);
+        const double clr = cl_pf_load_reserve_gib(m, m->lwp ? m->lwp->cap : 0);  // STBL_CLUSTER_WORKER set at the load: room for a split prefill's buffers (core/cluster.cu)
+        const double head = (hr && hr[0] ? atof(hr) : kTurboBaseGiB + (double)ctx * kHostPerPos / (1LL << 30)) + (rs && rs[0] ? atof(rs) : 0.0) + clr;
+        if (clr > 0) fprintf(stderr, "stbl: cluster: %.2f GiB kept out of the expert cache for a split prefill's buffers\n", clr);
         head_gib = head;
         const int64_t room = (int64_t)(avail_kb << 10) - (int64_t)(head * (1LL << 30));
         slots = (int)std::max<int64_t>(0, room / (int64_t)expert_bytes);

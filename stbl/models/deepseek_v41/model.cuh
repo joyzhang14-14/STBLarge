@@ -29,6 +29,7 @@
 #elif STBL_MODEL_PART == STBL_PART_PREFILL
 #include "prefill_index.cu"
 #include "prefill_dense.cu"
+#include "prefill_cluster.cu"  // cluster support: the split prefill
 #elif STBL_MODEL_PART == STBL_PART_API
 #include "vision_api.cu"
 #endif

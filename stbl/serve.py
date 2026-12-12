@@ -2786,6 +2786,9 @@ def main(prepare=None):
     ap.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0: all interfaces)")
     ap.add_argument("--port", type=int, default=8008)
     ap.add_argument("--ctx", type=int, default=65536)
+    ap.add_argument("--prefill", choices=["exact", "fast"], help="how a prompt's dense layers are computed: exact, bit for "
+                    "bit the decode path (the default); fast, tensor-core GEMMs, 1.3 times as fast on long prompts and not bit for bit "
+                    "(STBL_PF_FAST=2). Without it, STBL_PF_FAST in the environment decides")
     ap.add_argument("--headroom", type=float,
                     help="GiB of memory left free when sizing the expert cache, in place of the engine's own headroom (--reserve adds to it)")
     ap.add_argument("--cache-max-gib", type=float, help="upper bound of the expert cache")
@@ -2872,6 +2875,8 @@ def main(prepare=None):
     if a.cache_max_gib is not None:
         os.environ["STBL_CACHE_MAX_GIB"] = str(a.cache_max_gib)
     reserve = apply_reserve(a.reserve, a.mode, a.ctx, "agent")
+    if a.prefill:  # core/pf_fast.cu
+        os.environ["STBL_PF_FAST"] = "2" if a.prefill == "fast" else "0"
     os.environ.setdefault("STBL_CACHE_RESERVE_GIB", str(a.session_budget_gib))  # the saved sessions live in host memory
     Handler.api_key, Handler.heartbeat_s = a.api_key, a.heartbeat_s
     Handler.resp_store, Handler.strict_tools = responses_api.Store(a.responses_store), a.responses_strict_tools
