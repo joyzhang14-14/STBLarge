@@ -335,10 +335,10 @@ class NoLeafProxy(LibProxy):
         return super().__getattr__(name)
 
 
-def make_engine(ckpt, model=None, ctx=4096, prefix_min=8, budget_gib=0.5, sgpu=False, leaf=True):
+def make_engine(ckpt, model=None, ctx=4096, prefix_min=8, budget_gib=0.5, sgpu=False, leaf=True, marks=False):
     """serve.Engine on FakeLib (patched in through ctypes.CDLL) with the real chat format of ckpt. sgpu: the library has
     stbl_sample_gpu (else, as a library before it, sampling picks from the full logits on the host). leaf False: the library
-    has no leaf entry points (NoLeafProxy)."""
+    has no leaf entry points (NoLeafProxy). marks: --message-checkpoints."""
     import serve
     model = model or Model()
     lib = FakeLib(model)
@@ -355,7 +355,7 @@ def make_engine(ckpt, model=None, ctx=4096, prefix_min=8, budget_gib=0.5, sgpu=F
     serve.CKPT = ckpt
     try:
         eng = serve.Engine(argparse.Namespace(lib=so, ctx=ctx, state_dir=os.path.join(work, "state"), session_budget_gib=budget_gib,
-                                              max_prefixes=8, prefix_min=prefix_min))
+                                              max_prefixes=8, prefix_min=prefix_min, message_checkpoints=marks))
     finally:
         ctypes.CDLL = real
     eng.t_start = 0
@@ -5177,9 +5177,19 @@ def check_native_ids(ckpt):
     s = e.store.get("q1")
     say("native.no_text_fallback", r[1]["how"] == "fresh" and s is not None and s.ckpt is None and r[2] == want(e, {"messages": [SYS, {"role": "user", "content": lit}]}),
         f"how {r[1]['how']}, checkpoint {None if s is None else s.ckpt is not None}")
-    # message checkpoints: each at the ids of a history of the conversation's first messages
-    e = native()
-    e.mark_on, e.mark_s = True, [float(e.lib.stbl_state_size(e.m)), None]
+    # message checkpoints (--message-checkpoints, the model's own encoder at load): each at the ids of a history of the
+    # conversation's first messages
+    real_fmt = serve.model_registry.Format
+
+    def native_fmt(ck):
+        f = real_fmt(ck)
+        f.chat = NativeChat(f.chat)
+        return f
+    serve.model_registry.Format = native_fmt
+    try:
+        e = held_engine(ckpt, ctx=16384, marks=True)
+    finally:
+        serve.model_registry.Format = real_fmt
     msgs = [SYS, {"role": "user", "content": "a " + lit}]
     for t in ("b <|im_end|>", "c", "d"):
         out, st, held, back = held_turn(e, {"messages": msgs, "max_tokens": 8}, "mk", True)
@@ -5187,7 +5197,46 @@ def check_native_ids(ckpt):
     s = e.store.get("mk")
     hs = [run(lambda j=j: e.E.chat.history_ids(e.placed(msgs[:j]), "chat")) for j in range(1, len(msgs) + 1)]  # (no user yet: none)
     marks = [list(mk[0]) for mk in (s.marks if s else [])]
-    say("native.message_checkpoints", bool(marks) and all(m in hs for m in marks), f"{len(marks)} marks, each at a history's ids {all(m in hs for m in marks)}")
+    say("native.message_checkpoints", e.mark_on and bool(marks) and all(m in hs for m in marks),
+        f"on at load {e.mark_on}; {len(marks)} marks, each at a history's ids {all(m in hs for m in marks)}")
+    # the history resent with the message after the first mark written anew: resumed from that mark, the encoder's ids held
+    j = hs.index(marks[0]) + 1 if marks else len(msgs) - 1
+    edit = msgs[:j] + [{**msgs[j], "content": "written anew"}] + msgs[j + 1:]
+    out, st, held, _ = held_turn(e, {"messages": edit, "max_tokens": 8}, "mk", True)
+    say("native.message_checkpoint_resume", st["how"] == "resumed at message checkpoint" and held == want(e, {"messages": edit}),
+        f"message {j} changed: {st['how']}, held = the encoder's ids {held == want(e, {'messages': edit})}")
+    # Qwen4-35B-A3B's chat.py (the official encoder over SegmentTokenizer, its tokenizers here a stand-in that counts its calls): each
+    # history's ids begin the prompt's, and after the prompt's encode_ids the histories at all its boundaries tokenize nothing again
+    import model_registry
+    import types
+
+    class Count:
+        calls = 0
+
+        def encode(self, text, add_special_tokens=False):
+            Count.calls += 1
+            return types.SimpleNamespace(ids=[ord(c) for c in text])
+    q = model_registry._module("qwen4_moe", "chat")
+    c35 = q.Chat(ckpt)
+    c35._tok = q.SegmentTokenizer.__new__(q.SegmentTokenizer)
+    c35._tok.special = c35._tok.plain = Count()
+    c35._tok.memo = {}
+    conv = [SYS] + [m for i in range(30) for m in ({"role": "user", "content": f"question {i} " + "x" * 200},
+                                                   {"role": "assistant", "content": f" answer {i} ", "reasoning_content": f"thought {i}"})]
+    conv = conv[:-1]
+    full = c35.encode_ids(conv, "thinking")
+    n0 = Count.calls
+    hist = [c35.history_ids(conv[:j], "thinking") for j in range(1, len(conv) + 1)]
+    again = Count.calls - n0
+    say("native.qwen4_history_ids", all(h == full[:len(h)] for h in hist) and len(hist[-1]) < len(full) and again == 0,
+        f"{len(hist)} histories, each the start of the prompt's ids {all(h == full[:len(h)] for h in hist)}; tokenizer calls after "
+        f"encode_ids {again} (encode_ids {n0})")
+    c35._tok.memo.clear()
+    n1 = Count.calls
+    for j in range(1, len(conv) + 1):  # counter-example: no memo (each history tokenized from its start)
+        c35._tok.memo.clear()
+        c35.history_ids(conv[:j], "thinking")
+    caught("native.qwen4_history_ids_no_memo", Count.calls - n1 > 10 * n0, f"{Count.calls - n1} tokenizer calls without the memo")
     # continue_final_message: up to the encoder's last end-of-turn token
     e = native()
     reqc = {"messages": [{"role": "user", "content": lit}, {"role": "assistant", "content": "Sure: <|im_end|> is"}], "max_tokens": 6,

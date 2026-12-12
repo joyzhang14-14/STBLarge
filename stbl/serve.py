@@ -787,9 +787,6 @@ class Engine:
         # --message-checkpoints: saved states at message boundaries (mark_cuts); a state's bytes are s0 + s1 * positions, s0
         # measured here (the engine is empty after load_prefixes), s1 from each state saved at a mark
         self.mark_on, self.mark_s, self.mark_n = bool(getattr(a, "message_checkpoints", False)), None, [0, 0]  # mark_n: saved, used
-        if self.mark_on and self.E.native_ids:  # each boundary's ids would encode the messages before it again: T^2
-            self.mark_on = False
-            log("--message-checkpoints: off for a model whose chat format makes the ids itself")
         if self.mark_on:
             self.mark_s = [float(lib.stbl_state_size(self.m)), None]
         log(f"loaded in {self.load_s:.0f}s, ctx {a.ctx}, lib md5 {self.lib_md5[:8]}, {len(self.prefixes)} prefix snapshots from disk")

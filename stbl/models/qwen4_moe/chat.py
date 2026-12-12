@@ -41,7 +41,9 @@ def _official():
 
 
 class SegmentTokenizer:
-    """encoding_qwen4.TokenizerProtocol over tokenizers: tokenize_segment(text, allow_special) and decode(ids)."""
+    """encoding_qwen4.TokenizerProtocol over tokenizers: tokenize_segment(text, allow_special) and decode(ids). memo: each
+    segment's ids since Chat.encode_ids last cleared it (one prompt's segments), so that the histories of the prompt's first
+    messages (Chat.history_ids at each message boundary) tokenize none of them again."""
 
     def __init__(self, path):
         from tokenizers import Tokenizer
@@ -51,10 +53,14 @@ class SegmentTokenizer:
         plain = copy.deepcopy(spec)
         plain["added_tokens"] = []  # the BPE alone: no added token is matched in the text
         self.plain = Tokenizer.from_str(json.dumps(plain))
+        self.memo = {}
 
     def tokenize_segment(self, text, *, allow_special=False):
-        t = self.special if allow_special else self.plain
-        return t.encode(text, add_special_tokens=False).ids
+        ids = self.memo.get((text, allow_special))
+        if ids is None:
+            t = self.special if allow_special else self.plain
+            ids = self.memo[(text, allow_special)] = t.encode(text, add_special_tokens=False).ids
+        return ids
 
     def decode(self, token_ids, **kwargs):
         ids = [token_ids] if isinstance(token_ids, int) else list(token_ids)
@@ -104,7 +110,14 @@ class Chat:
     def encode_ids(self, msgs, thinking_mode="chat"):
         """The prompt's token ids: every segment tokenized with its own allow_special."""
         ms, tools, kw = self._args(msgs, thinking_mode)
+        self.tok.memo.clear()
         return self.official.Qwen4ChatEncoder(self.tok).render_tokens(ms, tools, **kw)
+
+    def history_ids(self, msgs, thinking_mode="chat"):
+        """The ids of msgs without a generation prompt: the ids every later prompt of the conversation starts with, however the
+        answer comes back (the encoder renders each message's segments alone, an assistant turn's outer white space trimmed)."""
+        ms, tools, kw = self._args(msgs, thinking_mode)
+        return self.official.Qwen4ChatEncoder(self.tok).render_tokens(ms, tools, **{**kw, "add_generation_prompt": False})
 
     def segment_ids(self, prev, full):
         """The multi-turn replay's new ids after a history `prev` (ending with an assistant turn) in `full`: the model ends a turn
