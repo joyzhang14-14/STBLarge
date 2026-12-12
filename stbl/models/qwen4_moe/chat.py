@@ -91,10 +91,11 @@ class Chat:
         return self._tok
 
     def _args(self, msgs, thinking_mode):
-        """the encoder's arguments: tools from the leading system message's "tools" (as serve.py attaches them), a generation
-        prompt unless the conversation ends with an assistant turn (a history: the multi-turn replay's prefix)"""
+        """the encoder's arguments: tools from the leading system message's "tools" (as serve.py attaches them; a "tools_only" one,
+        serve.py's carrier of the tools when the request has no system message, is not a message), a generation prompt unless the
+        conversation ends with an assistant turn (a history: the multi-turn replay's prefix)"""
         tools = msgs[0].get("tools") if msgs and msgs[0].get("role") == "system" else None
-        ms = [{k: v for k, v in m.items() if k != "tools"} for m in msgs]
+        ms = [{k: v for k, v in m.items() if k != "tools"} for m in msgs if not (m.get("role") == "system" and m.get("tools_only"))]
         gen = not msgs or msgs[-1].get("role") != "assistant"
         return ms, tools or None, {"add_generation_prompt": gen, "reasoning_effort": mode_of(thinking_mode)}
 

@@ -5237,6 +5237,24 @@ def check_native_ids(ckpt):
         c35._tok.memo.clear()
         c35.history_ids(conv[:j], "thinking")
     caught("native.qwen4_history_ids_no_memo", Count.calls - n1 > 10 * n0, f"{Count.calls - n1} tokenizer calls without the memo")
+    # serve's tools on Qwen4-35B-A3B (Engine.with_tools: on the system message, or on a "tools_only" carrier when there is none):
+    # the official encoder's text and ids for the messages as sent and the tools
+    off = c35.official.Qwen4ChatEncoder(c35.tok)
+    ask = {"role": "user", "content": "weather?"}
+    rows, bad = [], []
+    for name, ms in (("no system", [ask]), ("empty system", [{"role": "system", "content": ""}, ask]),
+                     ("system", [SYS, ask]), ("developer first", [{"role": "developer", "content": "Use tools."}, ask])):
+        for mode, eff in (("chat", "off"), ("thinking", None)):
+            M = serve.Engine.with_tools(ms, TOOLS)[0]
+            same = c35.encode(M, mode) == off.render_string(ms, TOOLS, add_generation_prompt=True, reasoning_effort=eff) \
+                and c35.encode_ids(M, mode) == off.render_tokens(ms, TOOLS, add_generation_prompt=True, reasoning_effort=eff)
+            rows.append(f"{name} {mode} {'ok' if same else 'BAD'}")
+            bad += [] if same else [name]
+    say("native.qwen4_tools", not bad, ", ".join(rows))
+    carrier = [{**m, "tools_only": False} for m in serve.Engine.with_tools([ask], TOOLS)[0]]  # counter-example: the carrier a message
+    caught("native.qwen4_tools_carrier_rendered", c35.encode(carrier, "chat") != off.render_string([ask], TOOLS, add_generation_prompt=True,
+                                                                                                  reasoning_effort="off"),
+           "the carrier rendered as a system message adds an empty system turn")
     # continue_final_message: up to the encoder's last end-of-turn token
     e = native()
     reqc = {"messages": [{"role": "user", "content": lit}, {"role": "assistant", "content": "Sure: <|im_end|> is"}], "max_tokens": 6,
