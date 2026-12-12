@@ -37,7 +37,6 @@ struct PfState {
     uint8_t *mats_h = nullptr, *mats_d = nullptr;
     size_t bytes = 0;
     double t[8] = {};
-    double t2[21] = {};  // STBL_PF_TIMING: the same time by finer parts (pf_mark; pf_pass prints them on a line of their own)
     double read_wait = 0;  // STBL_PF_TIMING: host time waiting for expert reads before a group's GEMMs
     std::chrono::steady_clock::time_point t_last;  // STBL_PF_TIMING: the last pf_mark
     int keys = 0;  // STBL_PF_KEYS=1: after each prefill a line of the experts the cache holds (core/pf_devtmp.cu pf_keys_line)
@@ -47,6 +46,7 @@ struct PfState {
     int vl_n = 0;
     std::vector<uint8_t> vl_mask;         // [n] 1 at image positions, 0 at text (empty when vl_n == 0)
     uint8_t *vl_mask_d = nullptr;         // device copy of vl_mask for this pass (null when vl_n == 0)
+    double t2[21] = {};  // STBL_PF_TIMING: the same time by finer parts (pf_mark; pf_pass prints them on a line of their own)
 };
 
 // The prefill buffers' allocator (pf_alloc): device buffers bump-allocated (256-byte aligned) from base (null: only counted
