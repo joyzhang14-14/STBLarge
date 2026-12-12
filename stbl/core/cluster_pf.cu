@@ -66,6 +66,7 @@ int cl_pf_begin(stbl_model *m, PfState &p, int n) {
     static const int min_n = [] { const char *e = getenv("STBL_PF_SPLIT_MIN"); return e && e[0] ? atoi(e) : 512; }();
     if (!c || c->worker || !c->pf_cap || c->pf_refused || share <= 0 || n < min_n || !m->recipe->pf_split() || m->dump_moe || m->dump_attn || p.dump)
         return n;
+    if (!p.vl_mask.empty()) return n;  // image positions (stbl_dsv_prefill): the worker has neither their embeddings nor their mask
     const int P0 = m->pos, S = p.sub;
     if (P0 != 0 && (c->mirror_pos != P0 || c->mirror_epoch != m->seq_epoch)) return n;  // a sequence the worker has not followed (the position alone could match another session's)
     int M = (int)((double)n * (1 - share)) / S * S;
