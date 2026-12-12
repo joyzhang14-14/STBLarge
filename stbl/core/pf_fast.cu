@@ -73,6 +73,17 @@ void pff_set(int mode) {
     g_pff.mode = mode;
 }
 
+// What a fast mode asked for at the load (STBL_PF_FAST=1|2) holds besides the expert cache: the arena (STBL_PF_FAST_GIB) and
+// 1.75 GiB more for cuBLAS and the input buffer (on a 128 GB DGX Spark with DeepSeek-V4.1-Flash, without it the fast prefill
+// took 2.3 GiB of free memory and 0.9 to 1.3 GiB of the engine was swapped out). The load keeps it out of the cache; 0 otherwise.
+double pff_load_reserve_gib() {
+    const char *e = getenv("STBL_PF_FAST");
+    const int mode = e && e[0] ? atoi(e) : 0;
+    if (mode != 1 && mode != 2) return 0;
+    const char *g = getenv("STBL_PF_FAST_GIB");
+    return (g && g[0] ? atof(g) : 2.0) + 1.75;
+}
+
 int pff_mode() {
     if (g_pff.mode < 0) {
         const char *e = getenv("STBL_PF_FAST");
@@ -225,6 +236,7 @@ void pff_check(stbl_model *m, const Linear &l, const float *y, const float *x, i
     CK(cudaFree(t));
 }
 #else  // built without the headers: the mode is refused, everything else runs as before
+double pff_load_reserve_gib() { return 0; }  // (a fast mode fails the prefill here)
 void pff_valid(int mode) {
     if (mode < 0 || mode > 2)
         throw std::runtime_error("STBL_PF_FAST=" + std::to_string(mode) + ": not a mode (0 exact, 1 the FP8 linears, 2 every dense linear)");

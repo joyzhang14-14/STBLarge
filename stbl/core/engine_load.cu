@@ -197,7 +197,9 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         // STBL_CACHE_RESERVE_GIB more for host buffers the caller will fill later (serve.py: its saved sessions).
         const char *hr = getenv("STBL_CACHE_HEADROOM_GIB"), *rs = getenv("STBL_CACHE_RESERVE_GIB");
         const double clr = cl_pf_load_reserve_gib(m, m->lwp ? m->lwp->cap : 0);  // STBL_CLUSTER_WORKER set at the load: room for a split prefill's buffers (core/cluster.cu)
-        const double head = (hr && hr[0] ? atof(hr) : kTurboBaseGiB + (double)ctx * kHostPerPos / (1LL << 30)) + (rs && rs[0] ? atof(rs) : 0.0) + clr;
+        const double pfr = pff_load_reserve_gib();  // STBL_PF_FAST set at the load: room for cuBLAS and its arena (core/pf_fast.cu)
+        const double head = (hr && hr[0] ? atof(hr) : kTurboBaseGiB + (double)ctx * kHostPerPos / (1LL << 30)) + (rs && rs[0] ? atof(rs) : 0.0) + pfr + clr;
+        if (pfr > 0) fprintf(stderr, "stbl: STBL_PF_FAST: %.2f GiB kept out of the expert cache for cuBLAS and its arena\n", pfr);
         if (clr > 0) fprintf(stderr, "stbl: cluster: %.2f GiB kept out of the expert cache for a split prefill's buffers\n", clr);
         head_gib = head;
         const int64_t room = (int64_t)(avail_kb << 10) - (int64_t)(head * (1LL << 30));
