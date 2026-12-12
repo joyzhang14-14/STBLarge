@@ -16,6 +16,8 @@ import sys
 import time
 
 path, lib_path, addr, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+if addr in ("", "0.0.0.0", "::", "[::]", "*"):  # refused before the load (stbl_cluster_serve refuses it too): the port has no authentication
+    sys.exit(f"worker: give the address of the link to the head, not {addr or 'none'}: the worker's port has no authentication")
 os.environ.setdefault("STBL_DSPARK", "0")              # no draft head on a worker
 os.environ.setdefault("STBL_CACHE_HEADROOM_GIB", "20")   # memory left to the system on a worker
 cfg = json.load(open(os.path.join(path, "config.json")))["text_config"]
