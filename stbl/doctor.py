@@ -171,7 +171,7 @@ class Doctor:
         if not e:
             return self.add("ok", "io_uring", "a ring opens" + (f" (kernel.io_uring_disabled = {dis})" if dis else ""))
         why = ("the engine reads the checkpoint through io_uring and does not load without it (stbl/core/io_uring.cu:594-600, "
-               "on unless STBL_URING=0: stbl/core/engine_load.cu:440-448)")
+               "on unless STBL_URING=0: stbl/core/engine_load.cu:444-452)")
         now = f"io_uring_setup fails: {os.strerror(e)} (errno {e})"
         if e == errno.ENOSYS:
             return self.add("FAIL", "io_uring", now + ": this kernel has no io_uring", "a kernel built with io_uring (Linux 5.1 or later)", why)
@@ -369,7 +369,7 @@ class Doctor:
             notes.append(f"STBL_DISK_GBPS={self.h.env['STBL_DISK_GBPS']} sets D whatever calib.json says")
         if not self.h.writable(path):
             self.add("warn", "state directory", f"{state} cannot be written: calib.json is not kept, so each load measures the drive again",
-                     f"STBL_STATE_DIR=DIR (a writable directory), or mkdir -p {state}", "stbl/core/calib.cu:322")
+                     f"STBL_STATE_DIR=DIR (a writable directory), or mkdir -p {state}", "stbl/core/calib.cu:314")
         if rows:
             now = "; ".join(f"{' | '.join(k[1:])}: D {v.get('disk_gbps')} GB/s, t0 {v.get('t0_ms')} ms, B {v.get('b_dev_gbps')} GB/s"
                             + (" (provisional: measured again at the next load)" if v.get("provisional") else "") for k, v in rows)
@@ -435,7 +435,7 @@ class Doctor:
                f"{os.path.dirname(ckpt)}, about {max(need - have, 0):.0f} GB needed while they are made). Until they are, it runs from "
                f"{cli.meanwhile(ckpt, todo)}, more slowly")
         fix = f"stblarge convert {path}" if free >= need - have else "free some space there, then stblarge convert " + path
-        self.add("warn", "copies", now, fix, "stbl/cli.py:916-930")
+        self.add("warn", "copies", now, fix, "stbl/cli.py:923-937")
 
     def direct(self, path, shards):
         p = os.path.join(path, shards[0])
@@ -444,7 +444,7 @@ class Doctor:
             return self.add("warn", "direct reads", f"{p} does not open with O_DIRECT ({os.strerror(e)}): expert reads go through the "
                             "page cache, and the read-speed calibration keeps the reference values",
                             "keep the checkpoint on a local drive's file system (ext4, xfs)",
-                            "stbl/core/engine_load.cu:244-257, stbl/core/calib.cu:307, 321")
+                            "stbl/core/engine_load.cu:248-261, stbl/core/calib.cu:299, 313")
         self.add("ok", "direct reads", "the checkpoint opens with O_DIRECT")
 
     def run(self, model=None):
