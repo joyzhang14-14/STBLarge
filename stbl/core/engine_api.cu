@@ -6,7 +6,16 @@ stbl_model *stbl_open(const char *path, int ctx, int expert_slots, char *err, in
     try {
         load(m, path, ctx, expert_slots);
         derived_writeback(true);  // the derived copies' source sha256s their manifests lacked, now that every check passed
-        if (const char *w = getenv("STBL_CLUSTER_WORKER"); w && w[0]) cl_connect(m, w);  // cluster support: this is the head
+        if (const char *w = getenv("STBL_CLUSTER_WORKER"); w && w[0]) {  // cluster support: this is the head
+            try {
+                cl_connect(m, w);
+            } catch (const std::exception &e) {  // the model is loaded and its threads run: closed, not deleted
+                if (err && errlen > 0) snprintf(err, errlen, "%s", e.what());
+                m->cl = nullptr;  // (a half-made link is left to the process's end)
+                stbl_close(m);
+                return nullptr;
+            }
+        }
         if (const char *u = getenv("STBL_USAGE_FILE"); u && u[0])  // cluster support: count the routed experts, added to this file at close
             m->use_path = u, m->use_cnt.assign((size_t)m->c.layers * m->c.experts, 0);
         return m;
