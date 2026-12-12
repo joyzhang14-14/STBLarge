@@ -558,7 +558,7 @@ def run(out_path, name, bench, lib_path, tokens=0):
     dec = sum(s["decode_s"] for s in stats)
     pre = sum(s["prefill_s"] for s in stats)
     res = {"name": name, "cat": spec["cat"], "lib": lib_path, "ctx": ctx, "turns": stats,
-           "decode_tok_s": round(gen / dec, 3) if dec > 0 else None, "gen_tokens": sum(map(len, gens)),
+           "decode_tok_s": round(gen / dec, 3) if dec > 0 and gen > 0 else None, "gen_tokens": sum(map(len, gens)),
            "prefill_tokens": sum(map(len, fed)), "prefill_s": round(pre, 1), "decode_s": round(dec, 1),
            "prefill_tok_s": round(sum(map(len, fed)) / pre, 2) if pre > 0 else None,
            "misses_per_token": round(sum(s["misses_per_token"] * max(s["gen_tokens"] - 1, 1) for s in stats) / max(gen, 1), 2),
@@ -585,15 +585,19 @@ def summary(out):
     lines = ["| Sample | Category | Turns | Prefill tokens | Prefill s | Prefill tok/s | Generated tokens | Decode tok/s | Tokens/pass | Misses/token |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
+        rate = "—" if r["decode_tok_s"] is None else f"{r['decode_tok_s']:.2f}"
         lines.append(f"| {r['name']} | {r['cat']} | {len(r['turns'])} | {r['prefill_tokens']} | {r['prefill_s']} | "
-                     f"{r['prefill_tok_s']} | {r['gen_tokens']} | {r['decode_tok_s']:.2f} | {r['tokens_per_pass']} | {r['misses_per_token']} |")
+                     f"{r['prefill_tok_s']} | {r['gen_tokens']} | {rate} | {r['tokens_per_pass']} | {r['misses_per_token']} |")
     lines.append("")
     for c, label in CATS.items():
-        v = [r["decode_tok_s"] for r in rows if r["cat"] == c]
+        v = [r["decode_tok_s"] for r in rows if r["cat"] == c and r["decode_tok_s"] is not None]
         if v:
             lines.append(f"{label}: {len(v)} samples, mean {sum(v) / len(v):.2f} tok/s")
-    v = [r["decode_tok_s"] for r in rows]
+    v = [r["decode_tok_s"] for r in rows if r["decode_tok_s"] is not None]
     lines.append(f"Combined mean ({len(v)}/{len(SUITE)} samples, one vote each): {sum(v) / max(len(v), 1):.2f} tok/s")
+    none = [r["name"] for r in rows if r["decode_tok_s"] is None]
+    if none:  # no token decoded after each turn's first (one token a turn, or the first was the end): no decode time to divide by
+        lines.append(f"No decode rate, not in the means (no token decoded after a turn's first): {', '.join(none)}")
     return "\n".join(lines)
 
 
