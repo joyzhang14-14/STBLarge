@@ -532,6 +532,10 @@ def conc_engine(srv):
                         n = len(mk[0])
                         if n_best < n < len(ids) and ids[:n] == mk[0]:
                             best, n_best, at = s, n, mk
+                lane = self.eng.lane()
+                if best is not None and lane is not None:  # this request's from here, under the lock it was found under: no
+                    best.lane = lane                       # other request moves it on before this one feeds what its prompt adds
+                    lane.sessions.add(best)
                 return best, at
 
         def trim(self, keep):

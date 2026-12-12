@@ -730,6 +730,69 @@ PAIR_MUTANTS = {"chunked prefill gives the logits to the first chunk, not the la
                 "a client that leaves stops the others: one alive check kept for all requests": disconnect}
 
 
+def race(ckpt, unclaim=False):
+    """A request without a conversation id finds a session by its tokens (U) while a request on that session's id (V) comes:
+    U stops right after the lookup until V has had 2 s. U's and V's outputs against each alone after the same first turn.
+    unclaim (counter-example): the session U found is let go again at once, as before the lookup took it (V moves it on meanwhile,
+    and U then feeds what its prompt adds to V's tokens)."""
+    u = lambda t: {"role": "user", "content": t}  # noqa: E731
+    first = {"messages": [u("first turn")], "max_tokens": 12, "stbl_ids": True, "conversation_id": "r1"}
+
+    def first_turn(port):
+        code, raw = http(port, "/v1/chat/completions", first)
+        a1 = json.loads(raw.decode())["choices"][0]["message"]["content"]
+        hist = [u("first turn"), {"role": "assistant", "content": a1}]
+        return ({"messages": hist + [u("U goes on")], "max_tokens": 12, "stbl_ids": True},
+                {"messages": hist + [u("V goes on")], "max_tokens": 12, "stbl_ids": True, "conversation_id": "r1"})
+    ref = {}
+    for k in ("U", "V"):  # each alone on a --parallel engine of its own, after the same first turn
+        e = make_conc(ckpt, 2)
+        s = Server(e)
+        try:
+            U, V = first_turn(s.port)
+            ref[k] = result(*http(s.port, "/v1/chat/completions", U if k == "U" else V), False)
+        finally:
+            s.close()
+    eng = make_conc(ckpt, 2)
+    srv = Server(eng)
+    out, hit, go = {}, threading.Event(), threading.Event()
+    try:
+        U, V = first_turn(srv.port)
+        real = eng.store.by_tokens
+
+        def by_tokens(ids, among=None):
+            r = real(ids, among)
+            if among is None and r[0] is not None and r[0].sid == "r1" and not hit.is_set():
+                if unclaim:
+                    with eng.slk:
+                        r[0].lane = None
+                        eng.lane().sessions.discard(r[0])
+                hit.set()
+                go.wait(3.0)
+            return r
+        eng.store.by_tokens = by_tokens
+        tu = threading.Thread(target=lambda: out.__setitem__("U", result(*http(srv.port, "/v1/chat/completions", U), False)))
+        tu.start()
+        hit.wait(TIMEOUT)
+        tv = threading.Thread(target=lambda: out.__setitem__("V", result(*http(srv.port, "/v1/chat/completions", V), False)))
+        tv.start()
+        tv.join(2.0)
+        v_waited = tv.is_alive()  # V waits for U while U holds the session
+        go.set()
+        tu.join(TIMEOUT)
+        tv.join(TIMEOUT)
+    finally:
+        srv.close()
+    return out.get("U") == ref["U"] and out.get("V") == ref["V"], v_waited, f"U {out.get('U') == ref['U']}, V {out.get('V') == ref['V']}, V waited {v_waited}"
+
+
+def check_race(ckpt):
+    same, waited, detail = race(ckpt)
+    say("conc.found_session_taken", same and waited, detail)
+    same, waited, detail = race(ckpt, unclaim=True)
+    caught("conc.found_session_taken_unclaimed", not same, detail)
+
+
 def check_disconnect(ckpt):
     same, one_left, detail = disconnect(ckpt)
     say("conc.disconnect_one", same and one_left, detail)
@@ -1345,6 +1408,8 @@ def main():
     if a.only in ("", "queue"):
         check_queue_and_errors(a.ckpt)
         check_disconnect(a.ckpt)
+    if a.only in ("", "race"):
+        check_race(a.ckpt)
     if a.only in ("", "features"):
         check_features(a.ckpt, mutants=a.only == "features" or not a.only)
     if a.only in ("", "mutants"):
