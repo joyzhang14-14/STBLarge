@@ -14,6 +14,8 @@
 // (X = 10.72, the reference D: the read estimate and the derived switches as before S9). Not a compile unit: stbl/model.cu
 // includes it inside the anonymous namespace, after core/knobs.cu.
 
+#include "calib_pick.h"  // calib_disk's pieces (calib_pick)
+
 std::string state_dir() {
     if (const char *d = getenv("STBL_STATE_DIR"); d && d[0]) return d;
     const char *home = getenv("HOME");
@@ -154,17 +156,7 @@ void calib_disk(stbl_model *m, Calib &cal, const std::vector<uint64_t> &ckpt_seg
     for (size_t i = 0; i < fsz.size(); i++)
         if (struct stat fs; fstat(m->rfd[i], &fs) == 0) fsz[i] = (uint64_t)fs.st_size;
     auto pick = [&](uint64_t len) {
-        for (;;) {
-            const int il = (int)(rng() % m->c.layers);
-            const ExpertGroup &g = m->xg[il];
-            const uint64_t *sl = &ckpt_seg[(size_t)il * (kExpSegs + 1)];  // the segments' count, then their code bytes
-            if (!g.xs || !sl[0] || g.resident) continue;
-            const int p = (int)(rng() % sl[0]), e = (int)(rng() % g.experts);
-            const uint64_t x = ckpt_src[((size_t)il * kExpSegs + p) * m->c.experts + e], bytes = sl[1 + p];
-            const int shard = (int)(x >> 48);
-            const uint64_t off = ((x & ((1ull << 48) - 1)) + (bytes > len ? rng() % (bytes - len) : 0)) / 4096 * 4096;
-            if (shard < (int)fsz.size() && off + len <= fsz[shard]) return std::make_pair(shard, off);
-        }
+        return calib_pick<kExpSegs>(rng, len, m->c.layers, m->c.experts, m->xg, ckpt_seg, ckpt_src, fsz);
     };
     uint8_t *buf = (uint8_t *)aligned_alloc(4096, kDepth * kPieceBytes);
     if (!buf) throw std::runtime_error("calib: no read buffer");
