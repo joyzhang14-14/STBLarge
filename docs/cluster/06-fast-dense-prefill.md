@@ -116,7 +116,11 @@ tensor cores), and 6.8 s of mHC mixes, RoPE, quantization and conversions around
   build has no fast prefill". Checked both ways: exact prefill bitwise equal to the reference in either build, nothing of
   cuBLAS mapped after loading the library, fast mode bitwise equal to the linked build's.
 - **Memory:** the arena (2 GiB by default) and an input buffer are allocated outside the expert cache's accounting, the
-  first time a fast mode is used. If the arena cannot be allocated, asking for a fast mode stops with that reason.
+  first time a fast mode is used. If the arena cannot be allocated, asking for a fast mode stops with that reason. With
+  `STBL_PF_FAST` set when the model loads (`serve.py --prefill fast` sets it), the load keeps the arena plus 1.75 GiB out of
+  the expert cache: on a 128 GB DGX Spark the fast prefill took about 2.3 GiB of
+  free memory and up to 1.3 GiB of the engine was swapped out without that room. A fast mode switched on later
+  (`stbl_prefill_fast`) has no such room unless `STBL_CACHE_RESERVE_GIB` leaves it.
 - **Modes:** `STBL_PF_FAST` takes 0, 1 or 2; another value stops the prefill with an error.
 - **DeepSeek-V4.1-Flash only.** Only its recipe sends linears through `pf_linear` and `pff_grouped_fp8`; on the other
   models a fast mode changes nothing but sets up cuBLAS and the arena. It was run on DeepSeek-V4.1-Flash-1017 only.
