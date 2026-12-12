@@ -563,7 +563,10 @@ def convert(kind, argv):
     if not os.path.isfile(exe):
         raise SystemExit(f"{prog}: {exe} is not built: make -C {HERE} {exe_name}")
     import subprocess
-    tag = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip()
+    try:
+        tag = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip()
+    except OSError:  # git is not installed
+        tag = ""
     out = a.out or os.path.abspath(path).rstrip("/") + ext
     os.execv(exe, [exe, *(["--format", "f11"] if kind == "f11" else []), "--threads", str(a.threads), "--min-free-gb", str(a.min_free_gb),
                    "--tag", tag or "unknown", "--model-type", t, path, out, *pats])
