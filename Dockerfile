@@ -15,6 +15,10 @@ COPY . .
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs
 RUN make -C stbl ARCH=${ARCH} libstbl.so entconv f12conv f12resconv entxconv
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -e .
+# The converters record the source revision; the image has no .git, so pass it:
+#   docker build --build-arg STBL_REVISION=$(git rev-parse --short=12 HEAD) -t stblarge .
+ARG STBL_REVISION=
+RUN echo "${STBL_REVISION}" > stbl/REVISION
 
 # ---- run: no compiler; the CUDA runtime is linked into libstbl.so, the driver comes from the host
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04

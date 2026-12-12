@@ -563,8 +563,12 @@ def convert(kind, argv):
     if not os.path.isfile(exe):
         raise SystemExit(f"{prog}: {exe} is not built: make -C {HERE} {exe_name}")
     import subprocess
+    try:  # the Docker image's tree has no .git: its build writes the revision here
+        tag = open(os.path.join(HERE, "REVISION")).read().strip()
+    except OSError:
+        tag = ""
     try:
-        tag = subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip()
+        tag = tag or subprocess.run(["git", "-C", HERE, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True).stdout.strip()
     except OSError:  # git is not installed
         tag = ""
     out = a.out or os.path.abspath(path).rstrip("/") + ext
