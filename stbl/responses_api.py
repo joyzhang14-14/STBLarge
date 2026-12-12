@@ -144,7 +144,7 @@ def _parts(content, where):
 def to_messages(items, dev="system"):
     """Chat messages of Responses input items. A reasoning item opens an assistant turn; an assistant message and the
     function_call items after it (with nothing but reasoning between) are one assistant message with tool_calls. A developer
-    message takes the role dev: "developer" where the model's chat template renders it (serve.keeps_developer), else "system"."""
+    message takes the role dev: "developer" where the model's chat template takes it (serve.keeps_developer), else "system"."""
     if isinstance(items, str):
         return [{"role": "user", "content": items}]
     if not isinstance(items, list):

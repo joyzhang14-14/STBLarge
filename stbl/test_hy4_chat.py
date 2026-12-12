@@ -143,6 +143,28 @@ for name, msgs in (("no system", [ask]), ("empty system", [{"role": "system", "c
         if chat.encode(Engine.with_tools(msgs, TOOLS)[0], mode) != official(msgs, effort, TOOLS):
             fails += 1
             print(f"FAIL serve's tools, {name}, {mode}")
+# serve.py's prompt for developer messages and later system messages (Engine.placed, its default --mid-system inline): the
+# template's text of the messages as sent (a developer turn, a system turn where it stands)
+import serve  # noqa: E402
+import types  # noqa: E402
+fmt = types.SimpleNamespace(encode=chat.encode)
+eng = types.SimpleNamespace(dev_keeps=serve.keeps_developer(fmt)[0], mid_keeps=serve.keeps_mid_system(fmt), mid_system="inline")
+ROLE_CASES = [("developer first", [{"role": "developer", "content": "Be terse."}, ask], None),
+              ("developer later", [{"role": "system", "content": "S"}, ask, {"role": "assistant", "content": "x"},
+                                   {"role": "developer", "content": "Note."}, {"role": "user", "content": "b"}], None),
+              ("system later", [{"role": "system", "content": "S"}, ask, {"role": "assistant", "content": "x"},
+                                {"role": "system", "content": "Note."}, {"role": "user", "content": "b"}], None),
+              ("developer first, tools", [{"role": "developer", "content": "Use tools."}, ask], TOOLS)]
+for name, msgs, tools in ROLE_CASES:
+    for mode, effort in (("chat", "no_think"), ("thinking", "high")):
+        n += 1
+        if chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tools)[0], mode) != official(msgs, effort, tools):
+            fails += 1
+            print(f"FAIL serve's {name}, {mode}")
+as_sys = types.SimpleNamespace(dev_keeps=False, mid_keeps=eng.mid_keeps, mid_system="inline")  # counter-example: developer as system
+if chat.encode(Engine.placed(as_sys, ROLE_CASES[0][1]), "chat") == official(ROLE_CASES[0][1], "no_think"):
+    fails += 1
+    print("NOT CAUGHT serve's developer: as a system message it gives the template's text")
 print(f"encoder: {n - fails} of {n} renderings equal to chat_template.jinja")
 
 # the parser on the template's own rendering of assistant turns (the completion: what follows the generation prompt)
@@ -186,7 +208,14 @@ if os.path.exists(os.path.join(ckpt, "tokenizer.json")):
             if list(ids) != list(mine):
                 tfails += 1
                 print(f"FAIL tokenizer {name}: apply_chat_template {list(ids)[:8]}... vs tok.encode {list(mine)[:8]}...")
-        print(f"tokenizer: {7 - tfails} of 7 prompts tokenize as apply_chat_template does")
+        for name, msgs, tls in ROLE_CASES:  # serve's placement of developer and later system messages, as ids
+            ids = tok.apply_chat_template(msgs, tools=tls, add_generation_prompt=True, reasoning_effort="no_think", tokenize=True,
+                                          return_dict=True)["input_ids"]
+            mine = mine_tok.encode(chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tls)[0], "chat"))
+            if list(ids) != list(mine):
+                tfails += 1
+                print(f"FAIL tokenizer serve's {name}: apply_chat_template {list(ids)[:8]}... vs serve's {list(mine)[:8]}...")
+        print(f"tokenizer: {7 + len(ROLE_CASES) - tfails} of {7 + len(ROLE_CASES)} prompts tokenize as apply_chat_template does")
 else:
     print(f"tokenizer: no {ckpt}/tokenizer.json, skipped")
 sys.exit(1 if fails or pfails or tfails else 0)

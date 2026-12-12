@@ -207,5 +207,47 @@ for name, msgs in (("no system", [ask]), ("empty system", [{"role": "system", "c
             print(f"DIFF serve's tools, {name}, {mode}:\n  want {want[-120:]!r}\n  got  {got[-120:]!r}")
         else:
             print(f"ok   serve's tools, {name}, {mode}")
+# serve.py's prompt for developer messages and later system messages (Engine.placed, its default --mid-system inline): the
+# template refuses both, so a developer message is a system message and a later one a user message in <system-reminder> tags;
+# the prompt is the template's text of those messages (written out here); with the checkpoint's tokenizer, apply_chat_template's ids too
+import serve  # noqa: E402
+import types  # noqa: E402
+fmt = types.SimpleNamespace(encode=chat.encode)
+eng = types.SimpleNamespace(dev_keeps=serve.keeps_developer(fmt)[0], mid_keeps=serve.keeps_mid_system(fmt), mid_system="inline")
+note = {"role": "user", "content": "<system-reminder>\nNote.\n</system-reminder>"}
+head = [{"role": "system", "content": "S"}, ask, {"role": "assistant", "content": "x"}]
+ROLE_CASES = [("developer first", [{"role": "developer", "content": "Be terse."}, ask], [{"role": "system", "content": "Be terse."}, ask], None),
+              ("developer later", head + [{"role": "developer", "content": "Note."}, {"role": "user", "content": "b"}],
+               head + [note, {"role": "user", "content": "b"}], None),
+              ("system later", head + [{"role": "system", "content": "Note."}, {"role": "user", "content": "b"}],
+               head + [note, {"role": "user", "content": "b"}], None),
+              ("developer first, tools", [{"role": "developer", "content": "Use tools."}, ask], [{"role": "system", "content": "Use tools."}, ask], TOOLS)]
+for name, msgs, legal, tools in ROLE_CASES:
+    try:
+        official(msgs, tools)
+        refused = False
+    except jinja2.exceptions.TemplateError:
+        refused = True
+    for mode, think in (("thinking", True), ("chat", False)):
+        want = official(legal, tools, think)
+        got = chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tools)[0], mode)
+        if got != want or not refused:
+            bad += 1
+            print(f"DIFF serve's {name}, {mode} (the template refuses the messages as sent: {refused}):\n  want {want[-160:]!r}\n  got  {got[-160:]!r}")
+        else:
+            print(f"ok   serve's {name}, {mode}")
+if os.path.exists(os.path.join(os.path.dirname(path), "tokenizer.json")):
+    from transformers import AutoTokenizer  # noqa: E402
+    from run import Tok  # noqa: E402  (what run.py, serve.py and scripts/bench_suite.py tokenize with)
+    tok, mine = AutoTokenizer.from_pretrained(os.path.dirname(path)), Tok(os.path.dirname(path))
+    for name, msgs, legal, tools in ROLE_CASES:
+        for mode, think in (("thinking", True), ("chat", False)):
+            want = list(tok.apply_chat_template(legal, tools=tools, add_generation_prompt=True, enable_thinking=think, tokenize=True,
+                                                return_dict=True)["input_ids"])
+            got = list(mine.encode(chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tools)[0], mode)))
+            bad += got != want
+            print(f"{'ok  ' if got == want else 'DIFF'} serve's {name}, {mode}: ids {'=' if got == want else '!='} apply_chat_template's ({len(want)})")
+else:
+    print("serve's ids: no tokenizer.json beside the template, skipped")
 print("errors:", bad)
 sys.exit(1 if bad else 0)

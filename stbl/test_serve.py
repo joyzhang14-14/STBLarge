@@ -4464,10 +4464,11 @@ def check_mid_system(ckpt):
     caught("mid_system.developer_as_sent", d2[0] != 200, f"developer {d2[0]}: {d2[2]}")
 
     # each model's template decides, by a trial rendering at load (keeps_developer): one that refuses the role (Qwen3.8's error,
-    # DeepSeek-V4.1's NotImplementedError: DS_ROLES) or drops its text (GLM-5.3-Flash's has no branch for it) gets developer
-    # messages as system messages (placed by --mid-system); one that renders it (Hy4-flash: a developer turn) gets them as sent
+    # DeepSeek-V4.1's NotImplementedError: DS_ROLES) gets developer messages as system messages (placed by --mid-system); one
+    # that takes it gets them as sent and renders them as its official template does (Hy4-flash: a developer turn; GLM-5.3-Flash:
+    # nothing, its template has no branch for the role)
     root = tempfile.mkdtemp(prefix="stbl-test-developer-")
-    want = {"qwen4_exp": (False, "refuses"), "glm5_next": (False, "drops"), "hy_v4_flash": (True, "renders"), "deepseek_v41": (False, "refuses")}
+    want = {"qwen4_exp": (False, "refuses"), "glm5_next": (True, "drops"), "hy_v4_flash": (True, "renders"), "deepseek_v41": (False, "refuses")}
     msgs = [{"role": "developer", "content": "the developer's note"}, ms_u(q), {"role": "developer", "content": "the developer's later note"}]
     texts = [m["content"] for m in msgs if m["role"] == "developer"]
     rows, bad, missed = [], [], []
@@ -4476,11 +4477,12 @@ def check_mid_system(ckpt):
         got = run(lambda: f.enc(f.placed(msgs), "chat"))
         ref = run(lambda: f.enc(msgs if keeps else f.placed([{**m, "role": "system"} if m["role"] == "developer" else m for m in msgs]), "chat"))
         said = serve.keeps_developer(f.E)[1]
-        ok = f.dev_keeps == keeps and how in said and got == ref and all(x in got for x in texts) \
-            and (not keeps or "developer<｜hy_middle:opensource｜>the developer" in got)
+        shown = [x in got for x in texts]
+        ok = f.dev_keeps == keeps and how in said and got == ref and all(shown) == (how != "drops") and any(shown) == (how != "drops") \
+            and (t != "hy_v4_flash" or "developer<｜hy_middle:opensource｜>the developer" in got)
         rows.append(f"{t} {'ok' if ok else 'BAD'} ({said[:40]})")
         bad += [] if ok else [f"{t}: keeps {f.dev_keeps}, {got[:160]!r}"]
-        f.dev_keeps = not keeps  # counter-example: the other way (an error, the text dropped, or a system turn for a developer turn)
+        f.dev_keeps = not keeps  # counter-example: the other way (an error, the text shown as a system turn, or a system turn for a developer turn)
         other = run(lambda: f.enc(f.placed(msgs), "chat"))
         missed += [] if other != got else [t]
     say("mid_system.developer_models", not bad, ", ".join(rows) + ("; " + "; ".join(bad) if bad else ""))
@@ -4502,24 +4504,26 @@ def check_mid_system(ckpt):
         ref = e.tok.encode(e.enc([ms_s(top), ms_u(q), {"role": "developer", "content": note}], e.think_of({})))
         say("mid_system.developer_responses_hy4", c == 200 and e.held and e.held[-1] == ref, f"{c}, prefilled the developer turn {bool(e.held) and e.held[-1] == ref}")
 
-    # every role's text reaches the prompt, as placed, on each model: a message a template drops without a word fails here
+    # every role's text reaches the prompt, as placed, on each model, but where the official template itself drops it (GLM-5.3-Flash's
+    # developer message): a message dropped otherwise fails here
     conv = [ms_s("mark-system-first"), ms_u("mark-user-first"),
             {"role": "assistant", "content": "mark-assistant", "tool_calls": [MS_CALLS["tool_calls"][0]]},
             {"role": "tool", "tool_call_id": "c1", "content": "mark-tool"}, {"role": "developer", "content": "mark-developer"},
             ms_u("mark-user-later"), ms_s("mark-system-later")]
     marks = [m["content"] for m in conv]
     rows, bad, missed = [], [], []
-    for t in want:
+    for t, (_, how) in want.items():
         f = make_engine(ckpt if t == "qwen4_exp" else standin_ckpt(root, t, DS_ROLES))
         got = run(lambda: f.enc(f.placed(conv), "chat"))
         lost = [x for x in marks if x not in got]
-        rows.append(f"{t} {'ok' if not lost else 'lost ' + ','.join(lost)}")
-        bad += [t] if lost else []
-        if t == "glm5_next":  # counter-example: a developer message given to the template that drops it
-            f.dev_keeps = True
-            missed += [] if "mark-developer" not in run(lambda: f.enc(f.placed(conv), "chat")) else [t]
+        ok = lost == (["mark-developer"] if how == "drops" else [])
+        rows.append(f"{t} {'ok' if ok else 'BAD'} (not in the prompt: {','.join(lost) or 'none'})")
+        bad += [] if ok else [t]
+        if how == "drops":  # counter-example: a developer message made a system message on the template that drops it
+            f.dev_keeps = False
+            missed += [] if "mark-developer" in run(lambda: f.enc(f.placed(conv), "chat")) else [t]
     say("mid_system.no_role_dropped", not bad, "; ".join(rows))
-    caught("mid_system.no_role_dropped_developer_as_sent", not missed, f"the dropped text still found: {missed}")
+    caught("mid_system.no_role_dropped_developer_as_system", not missed, f"the dropped text not shown: {missed}")
 
     # serve's own message keys (INTERNAL_KEYS: the tools it puts on the system message, the mark of the system message that only
     # carries them) are not a client's: on a message a request sends they are dropped, its prompt that of the message without them

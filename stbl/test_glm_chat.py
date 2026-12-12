@@ -159,5 +159,44 @@ if chat.encode(plain, "thinking") == official([ask], TOOLS):
     print("NOT CAUGHT serve's tools: the carrier rendered as a system turn gives the template's text")
 else:
     print("caught serve's tools: the carrier rendered as a system turn adds a <|system|>")
+# serve.py's prompt for developer messages and later system messages (Engine.placed, its default --mid-system inline): the
+# template's text of the messages as sent (it drops a developer message and renders a later system turn where it stands); with
+# the checkpoint's tokenizer, apply_chat_template's ids too
+import serve  # noqa: E402
+import types  # noqa: E402
+fmt = types.SimpleNamespace(encode=chat.encode)
+eng = types.SimpleNamespace(dev_keeps=serve.keeps_developer(fmt)[0], mid_keeps=serve.keeps_mid_system(fmt), mid_system="inline")
+ROLE_CASES = [("developer first", [{"role": "developer", "content": "Be terse."}, ask], None),
+              ("developer later", [{"role": "system", "content": "S"}, ask, {"role": "assistant", "content": "x"},
+                                   {"role": "developer", "content": "Note."}, {"role": "user", "content": "b"}], None),
+              ("system later", [{"role": "system", "content": "S"}, ask, {"role": "assistant", "content": "x"},
+                                {"role": "system", "content": "Note."}, {"role": "user", "content": "b"}], None),
+              ("developer first, tools", [{"role": "developer", "content": "Use tools."}, ask], TOOLS)]
+for name, msgs, tools in ROLE_CASES:
+    for mode, end in (("thinking", ""), ("chat", C.THINK_END)):
+        want = official(msgs, tools) + end
+        got = chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tools)[0], mode)
+        if got != want:
+            bad += 1
+            print(f"DIFF serve's {name}, {mode}:\n  want {want[-160:]!r}\n  got  {got[-160:]!r}")
+        else:
+            print(f"ok   serve's {name}, {mode}")
+as_sys = types.SimpleNamespace(dev_keeps=False, mid_keeps=eng.mid_keeps, mid_system="inline")  # counter-example: developer as system
+if chat.encode(Engine.placed(as_sys, ROLE_CASES[0][1]), "thinking") == official(ROLE_CASES[0][1]):
+    bad += 1
+    print("NOT CAUGHT serve's developer: as a system message it gives the template's text")
+else:
+    print("caught serve's developer: as a system message it adds a system turn")
+if os.path.exists(os.path.join(os.path.dirname(path), "tokenizer.json")):
+    from transformers import AutoTokenizer  # noqa: E402
+    from run import Tok  # noqa: E402  (what run.py, serve.py and scripts/bench_suite.py tokenize with)
+    tok, mine = AutoTokenizer.from_pretrained(os.path.dirname(path)), Tok(os.path.dirname(path))
+    for name, msgs, tools in ROLE_CASES:
+        want = list(tok.apply_chat_template(msgs, tools=tools, add_generation_prompt=True, tokenize=True, return_dict=True)["input_ids"])
+        got = mine.encode(chat.encode(Engine.with_tools(Engine.placed(eng, msgs), tools)[0], "thinking"))
+        bad += list(got) != want
+        print(f"{'ok  ' if list(got) == want else 'DIFF'} serve's {name}: ids {'=' if list(got) == want else '!='} apply_chat_template's ({len(want)})")
+else:
+    print("serve's ids: no tokenizer.json beside the template, skipped")
 print("errors:", bad)
 sys.exit(1 if bad else 0)

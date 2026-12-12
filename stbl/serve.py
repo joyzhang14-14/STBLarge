@@ -1407,8 +1407,8 @@ class Engine:
 
     def placed(self, msgs):
         """msgs with their system messages placed for this model's template (place_system, --mid-system). A developer message
-        (OpenAI's newer name for a system message) goes to a template that renders that role as it is (keeps_developer), and is
-        a system message for one that refuses or drops it."""
+        (OpenAI's newer name for a system message) goes to a template that takes that role as it is (keeps_developer), and is
+        a system message for one that refuses it."""
         try:
             msgs = [{k: v for k, v in m.items() if k not in INTERNAL_KEYS} if isinstance(m, dict) and not INTERNAL_KEYS.isdisjoint(m)
                     else m for m in msgs]  # a client's message carries none of serve's own keys
@@ -1697,16 +1697,17 @@ def keeps_mid_system(fmt):
 
 
 def keeps_developer(fmt):
-    """(keeps, how): whether the model's chat template renders a message of role developer, first and after a user message:
-    without an error and with its text in the prompt (a turn of its own). A template that refuses the role (an error) or
-    drops the message (its text not in the prompt) gets it as a system message (Engine.placed); how says which, for the log."""
+    """(keeps, how): whether the model's chat template takes a message of role developer, first and after a user message:
+    without an error. A template that takes the role gets the message as sent and renders it its own way (a turn of its own,
+    a system turn, or nothing); one that refuses it (an error) gets it as a system message (Engine.placed). how says which,
+    for the log."""
     d, u = {"role": "developer", "content": "probe: the developer's text"}, {"role": "user", "content": "probe: the user's text"}
     try:
         shown = [d["content"] in fmt.encode(m, "chat") for m in ([d, u], [u, d, u])]
     except Exception as e:  # noqa: BLE001  (the template refuses it)
         return False, f"as system messages: the chat template refuses the role ({type(e).__name__}: {str(e)[:80]})"
     if not all(shown):
-        return False, "as system messages: the chat template drops their text"
+        return True, "as sent: the chat template drops their text"
     return True, "as sent: the chat template renders the role"
 
 
@@ -2841,7 +2842,7 @@ def main(prepare=None):
                     help="/v1/responses: keep the last N responses in memory for previous_response_id and GET /v1/responses/{id} (least recently used dropped; a request with \"store\": false is not kept; 0: none)")
     ap.add_argument("--mid-system", choices=["inline", "merge", "reject"], default="inline",
                     help="a system message after the conversation has started (Anthropic's role \"system\" in messages, a later chat "
-                         "or Responses system message, a later developer message where the model's chat template refuses or drops "
+                         "or Responses system message, a later developer message where the model's chat template refuses "
                          "that role): inline (the default) leaves it where it stands, as a system turn "
                          "when the model's chat template renders one there, else as a user message <system-reminder>...</system-reminder> "
                          "(after the results when it falls between tool calls and their results); merge puts its text in the leading "
