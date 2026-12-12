@@ -19,9 +19,8 @@ RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -e .
 # ---- run: no compiler; the CUDA runtime is linked into libstbl.so, the driver comes from the host
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04
 # make: stblarge checks the converters are built before it converts (they are, so it compiles nothing).
-# git: the converters record the source version (none in the image: "unknown").
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends python3 make git
+    apt-get update && apt-get install -y --no-install-recommends python3 make
 COPY --from=build /opt/stblarge /opt/stblarge
 COPY --from=build /opt/venv /opt/venv
 # Run with --user "$(id -u):$(id -g)" so that files written to the mounts stay yours.
