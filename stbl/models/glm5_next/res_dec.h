@@ -3,8 +3,10 @@
 // Host and device code with no includes of its own (the includer has <stdint.h>), so that scripts/f12/glm_res_dec_test.cpp
 // checks it against the encoder on the host. Not a compile unit.
 #pragma once
-#ifdef __CUDACC__
+#if defined(__CUDACC__)
 #define GLM_RES_HD __host__ __device__ __forceinline__
+#elif defined(__HIP__)
+#define GLM_RES_HD __host__ __device__ __attribute__((always_inline)) inline
 #else
 #define GLM_RES_HD inline
 #endif

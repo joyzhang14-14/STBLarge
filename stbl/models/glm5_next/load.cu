@@ -65,6 +65,11 @@ void glm_config(stbl_model *m, const CkptMeta &g) {
 
 // A linear layer NAME.weight: FP8 with NAME.weight_scale_inv (F32 [ceil(rows / 128)][k / 128]) or BF16, checked [rows][k].
 GLinear glm_linear(const StDir &f, const std::string &name, int rows, int k, bool fp8) {
+#ifdef STBL_HIP
+    // FP8B linears decode through stbl_gemv_fp8b_n (PTX FP8 tensor kernels, stubbed on HIP). Gate the
+    // checkpoint here instead of at its first token. A BF16 checkpoint has no fp8 linear and loads.
+    if (fp8) throw std::runtime_error(name + ": FP8B weights are not available in the HIP build (see docs/strix-halo.md)");
+#endif
     const StTensor &t = need(f, name + ".weight");
     GLinear l;
     l.rows = rows, l.k = k, l.fp8 = fp8;
@@ -87,6 +92,9 @@ GLinear glm_linear(const StDir &f, const std::string &name, int rows, int k, boo
 // only. The slot: gate | its scales | up | its scales | down | its scales, so a matrix's scales sit right after its codes
 // (stbl_gemv_fp8b_cols). The reads go gate, up, down (STBL_EXPERT_EARLY: gate and up first).
 uint64_t glm_expert_srcs(stbl_model *m, Layer &l, const std::string &pre, int experts, int inter, int dim) {
+#ifdef STBL_HIP
+    throw std::runtime_error(pre + ": FP8 experts are not available in the HIP build (see docs/strix-halo.md)");
+#endif
     const StDir &f = m->f;
     ExpertLayout &xs = l.xs;
     const char *nm[3] = {"gate_proj", "up_proj", "down_proj"};
