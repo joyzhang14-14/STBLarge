@@ -65,18 +65,31 @@ def use_model(path):
 def check_lib(lib):
     """Before a model is fetched, converted or loaded: the engine library is there and loads; else why, and what to do
     (SystemExit)."""
+    def has_tool(name, home):
+        return any(os.access(os.path.join(d, name), os.X_OK)
+                   for d in [*os.environ.get("PATH", "").split(os.pathsep), os.path.join(home, "bin")])
+
+    cuda = os.environ.get("CUDA_HOME") or "/usr/local/cuda"
+    rocm = os.environ.get("ROCM_HOME") or "/opt/rocm"
+    nvcc, hipcc = has_tool("nvcc", cuda), has_tool("hipcc", rocm)
     try:
         ctypes.CDLL(lib)
     except OSError as e:
         tree = os.path.dirname(os.path.abspath(lib))
         if os.path.isfile(lib):
+            if hipcc and not nvcc:
+                sys.exit(f"stblarge: the engine library {lib} does not load ({e}): build it again on this machine, with "
+                         f"make -C {tree} GPU_BACKEND=hip (it needs the ROCm runtime it was built against)")
             sys.exit(f"stblarge: the engine library {lib} does not load ({e}): build it again on this machine, with make -C {tree} "
                      "(it needs the CUDA runtime it was built against)")
-        cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-        nvcc = any(os.access(os.path.join(d, "nvcc"), os.X_OK) for d in [*os.environ.get("PATH", "").split(os.pathsep), os.path.join(cuda, "bin")])
-        sys.exit(f"stblarge: the engine library {lib} is not built: build it with make -C {tree} (nothing was downloaded or loaded)"
-                 + ("" if nvcc else f"; it needs the CUDA toolkit's nvcc, and nvcc is neither on PATH nor in {cuda}/bin: install the "
-                    "CUDA toolkit, or give its directory as make -C " + tree + " CUDA_HOME=DIR"))
+        if nvcc:
+            hint = ""
+        elif hipcc:
+            hint = (f"; build the HIP library with make -C {tree} GPU_BACKEND=hip (hipcc is in {rocm}/bin or on PATH)")
+        else:
+            hint = (f"; it needs the CUDA toolkit's nvcc, and nvcc is neither on PATH nor in {cuda}/bin: install the "
+                    "CUDA toolkit, or give its directory as make -C " + tree + " CUDA_HOME=DIR")
+        sys.exit(f"stblarge: the engine library {lib} is not built: build it with make -C {tree} (nothing was downloaded or loaded)" + hint)
 
 
 def raise_memlock():
