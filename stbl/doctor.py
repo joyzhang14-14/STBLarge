@@ -117,7 +117,7 @@ class Host:
             if not cmd[0] or not os.access(cmd[0], os.X_OK):
                 continue
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             except (OSError, subprocess.TimeoutExpired) as e:
                 reason = f"{os.path.basename(cmd[0])}: {type(e).__name__}"
                 continue
@@ -310,11 +310,15 @@ class Doctor:
         """The GPU check on a ROCm machine (no nvidia-smi): the HIP build targets Strix Halo (gfx1151)."""
         ver = self.h.rocm_version()
         now = f"ROCm agents {', '.join(agents)}, ROCm {ver or 'unknown'}"
-        if "gfx1151" not in agents:
-            return self.add("FAIL", "GPU", now + ": no gfx1151 (Strix Halo) agent",
-                            "a Strix Halo GPU (gfx1151); the HIP build targets it (stbl/Makefile: GPU_BACKEND=hip)",
-                            "stbl/Makefile: the HIP build takes its arch from the detected agent")
         he = self.h.hip_lib_error()
+        if "gfx1151" not in agents:
+            if he:
+                return self.add("FAIL", "GPU", now + f": libamdhip64.so does not load ({he})",
+                                "the ROCm runtime libraries (libamdhip64.so)", "stbl/Makefile: the HIP library links -lamdhip64")
+            return self.add("warn", "GPU", now + ": no gfx1151 (Strix Halo) agent; libamdhip64 loads. "
+                            "The HIP build compiles for the detected agent; Strix Halo is the tested target",
+                            "a Strix Halo GPU (gfx1151) for the tested target",
+                            "stbl/Makefile: GPU_BACKEND=hip takes its arch from the detected agent")
         if he:
             return self.add("FAIL", "GPU", now + f" (Strix Halo): libamdhip64.so does not load ({he})",
                             "the ROCm runtime libraries (libamdhip64.so)", "stbl/Makefile: the HIP library links -lamdhip64")
