@@ -28,7 +28,7 @@ Decode means single-token steps. Prefill means prompt processing (see the cost n
 | Model | Decode | Prefill | Notes |
 |---|---|---|---|
 | DeepSeek-V4.1-Flash-1017 (default) | Portable kernels | Exact GEMV path (layerwise off by default) | The port's primary target. Vision tower gated: no cuBLAS encoder in the HIP build, text-only. |
-| Hy4-flash | Portable kernels | Exact GEMV path (layerwise off) | Xbatch prefill probes return off; the GEMV path runs. |
+| Hy4-flash | Portable kernels (validation pending) | Exact GEMV path (validation pending) | Xbatch prefill probes return off; the GEMV path runs. Hardware validation pending. Not listed as running on HIP until its token check passes. |
 | GLM-5.3-Flash | Gated at load | Gated at load | FP8B linears and FP8 experts stop the load; FP8 attention quantization would throw at forward time as defense in depth behind those gates. All three need PTX FP8 kernels. A BF16 GLM checkpoint is unsupported on either backend (`glm_config` requires an FP8 quantization config). |
 | Qwen3.8-Flash-Next (BF16) | Gated at load | Gated at load | Decode attention (qk post, KV write, index, QSA) runs PTX BF16 tensor kernels with no software replacement yet. |
 | Qwen3.8-Flash-Next-NVFP4 (local-inference-lab and huginnfork Abliterated repos) | Gated at load | Gated at load | NVFP4 experts and MXFP8 dense projections need block-scaled MMA. Same attention gate as above. |
