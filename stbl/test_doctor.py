@@ -217,7 +217,7 @@ check("gfx1151 + ROCm: GPU ok", r["GPU"]["status"] == "ok" and "gfx1151" in r["G
 c, r, _ = rows(Fake("halo_nolib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1"))
 check("gfx1151 without libamdhip64: FAIL names it", r["GPU"]["status"] == "FAIL" and "libamdhip64" in r["GPU"]["now"], r["GPU"])
 c, r, _ = rows(Fake("wrong_agent", smi="nvidia-smi not found", cudav=None, agents=["gfx1030"], rocmv="6.4.0", hip_error=None))
-check("non-gfx1151 agent: FAIL names it", r["GPU"]["status"] == "FAIL" and "gfx1030" in r["GPU"]["now"], r["GPU"])
+check("non-gfx1151 agent: warn names it", r["GPU"]["status"] == "warn" and "gfx1030" in r["GPU"]["now"] and "no gfx1151" in r["GPU"]["now"], r["GPU"])
 c, r, _ = rows(Fake("halo_badlib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None,
                     nvcc=False, hipcc=True, lib_error="libamdhip64.so: undefined symbol"))
 check("HIP library load error: fix names GPU_BACKEND=hip", "GPU_BACKEND=hip" in r["engine library"]["fix"], r["engine library"])
