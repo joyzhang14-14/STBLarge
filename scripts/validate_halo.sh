@@ -32,7 +32,7 @@ cd "$ROOT" || exit 2
 # HIP prefill runs the exact GEMV path unless the operator forces layerwise
 # (which throws from the stub); pin the default so an inherited environment
 # cannot silently change what the comparison measures.
-export STBL_PREFILL_LAYERWISE=${STBL_PREFILL_LAYERWISE:-0}
+export STBL_PREFILL_LAYERWISE=0
 
 MODEL=${STBL_OFFICIAL:-$HOME/models/DeepSeek-V4.1-Flash-1017}
 OUT=""
