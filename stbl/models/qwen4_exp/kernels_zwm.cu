@@ -45,9 +45,13 @@ __device__ __forceinline__ uint32_t *zm_smem() {
 }
 
 __device__ __forceinline__ unsigned long long zm_clock() {
+#ifdef STBL_HIP
+    return (unsigned long long)clock64();
+#else
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+#endif
 }
 
 // gemv_f11.cu f11_stage, f11_ew, f11_c12 (copies)
