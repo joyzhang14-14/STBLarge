@@ -100,7 +100,7 @@ With our [core techniques](docs/STBLarge-technical-report.pdf) and ongoing resea
 
 ## Use it
 
-It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later.
+It needs an NVIDIA DGX Spark (CUDA 13) and Python 3.12 or later. An AMD Strix Halo machine (ROCm) builds the HIP backend instead with `make -C stbl GPU_BACKEND=hip`; see [docs/strix-halo.md](docs/strix-halo.md) for what runs there and what is gated.
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
