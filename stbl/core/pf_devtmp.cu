@@ -29,6 +29,7 @@ void pft_free(PfTmp *t) { delete t; }
 uint64_t pft_band_at(const PfTmp &t, int b) { return t.tail_at + (uint64_t)b * t.band; }
 uint64_t pft_band_len(const PfTmp &t, int b) { return std::min<uint64_t>(t.band, t.sz - pft_band_at(t, b)); }
 
+#ifndef STBL_HIP  // the mapping bodies below use the CUDA driver API; HIP keeps the off stubs
 // dslot_alloc: STBL_PF_DEVTMP=1 asked for and possible (no memory guard) -> a new state, else nullptr (a line when asked for).
 PfTmp *pft_want(stbl_model *m) {
     const char *e = getenv("STBL_PF_DEVTMP");
@@ -186,6 +187,14 @@ void pft_back(stbl_model *m) {
 
 // STBL_PF_KEYS=1 (prefill(), after the buffers are back): the experts the cache holds, as a count and an FNV-1a hash of their
 // sorted (layer, expert) keys, so that two runs can show they keep the same experts after a prefill.
+#else  // STBL_HIP: pft_want null keeps every caller on its existing non-devtmp path
+PfTmp *pft_want(stbl_model *m) { return nullptr; }
+CUdeviceptr pft_map(PfTmp &t, size_t sz, size_t gran, int slots, int take, uint64_t eb, const CUmemAllocationProp &prop,
+                    const CUmemAccessDesc *ad) { return 0; }
+bool pft_take(stbl_model *m, PfState &p, int N) { return false; }
+void pft_back(stbl_model *m) {}
+#endif  // STBL_HIP
+
 void pf_keys_line(stbl_model *m, int n) {
     std::vector<uint64_t> k;
     k.reserve(m->ec.where.size());
