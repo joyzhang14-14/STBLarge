@@ -77,7 +77,7 @@ __device__ __forceinline__ void hc_pre_norm_block(int p, float *out, float *q, f
         if (d < dim) {
             float s = 0.f;
 #pragma unroll
-            for (int j = 0; j < HC; j++) s = __fadd_rn(s, __fmul_rn(pre[j], x[(size_t)j * dim + d]));
+            for (int j = 0; j < HC; j++) s = __fadd_rn(s, hc_product_rn(pre[j], x[(size_t)j * dim + d]));
             v[k] = bf16r(s);
         }
     }
