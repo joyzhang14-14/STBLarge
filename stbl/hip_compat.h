@@ -284,10 +284,12 @@ inline hipError_t stbl_hip_event_record_flags(hipEvent_t e, hipStream_t st, int 
 #define cudaEventDisableTiming hipEventDisableTiming
 #define cudaHostAllocDefault hipHostAllocDefault
 #define cudaHostAllocPortable hipHostAllocPortable
-#define cudaMalloc hipMalloc
-#define cudaFree hipFree
-#define cudaMallocHost hipHostMalloc
-#define cudaFreeHost hipHostFree
+// Real functions survive the close ledger's function-like macros, (cudaMallocHost)(...) and #undef.
+template<class T> inline hipError_t cudaMalloc(T **p, size_t n) { return hipMalloc((void **)p, n); }
+inline hipError_t cudaFree(void *p) { return hipFree(p); }
+template<class T> inline hipError_t cudaMallocHost(T **p, size_t n) { return hipHostMalloc((void **)p, n); }
+inline hipError_t cudaFreeHost(void *p) { return hipHostFree(p); }
+#define cudaGraphExecDestroy hipGraphExecDestroy
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemcpyFromSymbol hipMemcpyFromSymbol
