@@ -21,3 +21,9 @@ template <typename T> inline unsigned long long __match_any_sync(unsigned long l
 inline unsigned int __float_as_uint(float f) { union { float f; unsigned int u; } v; v.f = f; return v.u; }
 inline float __uint_as_float(unsigned int u) { union { float f; unsigned int u; } v; v.u = u; return v.f; }
 inline float __fmaf_rn(float a, float b, float c) { return a * b + c; }
+// Declarations only: the host arithmetic oracles never allocate GPU memory.
+#include <cstddef>
+hipError_t hipMalloc(void **, std::size_t);
+hipError_t hipFree(void *);
+hipError_t hipHostMalloc(void **, std::size_t);
+hipError_t hipHostFree(void *);
