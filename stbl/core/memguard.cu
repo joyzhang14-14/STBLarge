@@ -46,6 +46,7 @@ struct MemGuard {
 
 // STBL_MEMGUARD at load, before the cache's allocation (dslot_alloc maps it in bands when m->mg is set).
 // head_gib: the load's headroom (MemAvailable less it gave the cache; < 0: the turbo default).
+#ifndef STBL_HIP  // the band-mapping bodies below use the CUDA driver API; HIP keeps the off stubs
 void mg_open(stbl_model *m, double head_gib) {
     const char *v = getenv("STBL_MEMGUARD");
     const int mode = v && v[0] ? atoi(v) : 0;
@@ -335,3 +336,14 @@ bool mg_free(stbl_model *m, bool unmap) {
     m->mg = nullptr;
     return ok;
 }
+
+#else  // STBL_HIP: no band mapping on unified memory; the guard stays off (mg_live_slots 0 = no bands)
+void mg_open(stbl_model *m, double head_gib) {}
+void mg_thread(MemGuard *pmg) {}
+void mg_start(stbl_model *m) {}
+int mg_live_slots(const stbl_model *m) { return 0; }
+void mg_shrink(stbl_model *m, uint64_t bytes, int why) {}
+void mg_grow(stbl_model *m, uint64_t bytes) {}
+void mg_poll(stbl_model *m) {}
+void mg_close(stbl_model *m) {}
+#endif  // STBL_HIP

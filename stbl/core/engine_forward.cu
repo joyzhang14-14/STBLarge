@@ -23,7 +23,9 @@ void forward(stbl_model *m, const int *tokens, int n, float *logits_out, int *ne
     const size_t H = (size_t)c.hc * c.dim;
     m->graph_now = m->graphs && !m->timing && !m->dump_attn;
     m->fuse_xq = (m->fuse & 2) && c.dim % 256 == 0;
-    if (m->graph_now) CU(cuStreamWriteValue32((CUstream)m->st, m->d_pos, (uint32_t)m->pos, CU_STREAM_WRITE_VALUE_DEFAULT));
+    #ifndef STBL_HIP  // graphs stay off on HIP; the stream write is the graph path's position stamp
+        if (m->graph_now) CU(cuStreamWriteValue32((CUstream)m->st, m->d_pos, (uint32_t)m->pos, CU_STREAM_WRITE_VALUE_DEFAULT));
+#endif
     auto run_front = [&](int il) {
         r.layer_input(m, il, n);
         if (m->drafter) m->drafter->layer_input(m, il, n);
