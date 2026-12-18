@@ -50,7 +50,9 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     // Qwen4Exp/Qwen4-MoE decode attention (qk post, KV write, index, QSA) and the NVFP4/MXFP8 block-scaled
     // expert and dense kernels are PTX tensor instructions with no gfx1151 form (core/hip_stubs.cpp) and no
     // software replacement yet. Stop at load, naming it, instead of mid-token (docs/strix-halo.md, issue #8).
-    if (!strcmp(m->recipe->name(), "qwen4_exp") || !strcmp(m->recipe->name(), "qwen4_moe"))
+    // Inkling 2 stops here for the same reason: its attn, dense, and vision kernels are PTX and its
+    // block-scaled FP4/FP8 MMA units are arch-a only (core/hip_stubs.cpp).
+    if (!strcmp(m->recipe->name(), "qwen4_exp") || !strcmp(m->recipe->name(), "qwen4_moe") || !strcmp(m->recipe->name(), "inkling2"))
         throw std::runtime_error(std::string(m->recipe->name()) +
                                  ": not available in the HIP build: its attention and NVFP4/MXFP8 kernels need PTX tensor "
                                  "instructions gfx1151 does not have (see docs/strix-halo.md)");
