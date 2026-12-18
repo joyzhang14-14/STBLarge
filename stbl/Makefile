@@ -36,7 +36,9 @@ HIP_EXCLUDE = kc10_gpu.o kc10_xbatch.cu p7c.cu pf_fp8gemm.cu hy4_xbatch.cu ops/g
 	models/qwen4_exp/kernels_q4pipe.cu models/qwen4_exp/kernels_xbq.cu models/qwen4_exp/vision_tower.cpp \
 	models/qwen4_exp/vision_mm.cpp models/glm5_next/vision_kernels.cu models/glm5_next/vision_tower.cpp \
 	models/hy_v4_flash/vision_tower.cpp models/hy_v4_flash/kernels_hvision.cu models/hy_v4_flash/kernels_mrope.cu \
-	hy4_pftc.cu
+	hy4_pftc.cu ops/pf_tc.cu models/deepseek_v41/kernels_pftcx.cu \
+	models/inkling2/kernels_attn.cu models/inkling2/kernels_dense.cu models/inkling2/kernels_vision.cu \
+	models/inkling2/kernels_mma.cu models/inkling2/kernels_xfast.cu
 HIP_STUBS = core/hip_stubs.cpp
 # hipcc puts -x hip before every source on the link line, and clang then reads a following bare host
 # object as HIP source; reset the language before the host objects (ent_decode.o, gdec_cpu.o, kc10_engine.o)
@@ -178,7 +180,7 @@ HY4TC_LAST :=
 ARCHA_LAST_OBJS :=
 endif
 libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) build/backend core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(LEDGER_LAST) $(HY_VISION_LAST) $(GLM_VISION_LAST) models/glm5_next/vision.h img_resize.o $(PFG16_LAST) $(HY4TC_LAST) $(HIP_STUBS)
-	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp $(HOST_OBJ_X) ent_decode.o $(HIP_X) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LINK) $(HIP_X) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST) $(LEDGER_LAST) $(HY_VISION_LAST) $(GLM_VISION_LAST)$(if $(ARCHA_LAST_OBJS), $(ARCHA_LAST_OBJS)) img_resize.o $(PFG16_LAST) $(HY4TC_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
+	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp $(HOST_OBJ_X) ent_decode.o $(HIP_X) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LINK) $(HIP_X) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST) $(LEDGER_LAST) $(HY_VISION_LAST) $(GLM_VISION_LAST)$(if $(ARCHA_LAST_OBJS), $(ARCHA_LAST_OBJS)) $(HOST_OBJ_X) img_resize.o $(HIP_X) $(PFG16_LAST) $(HY4TC_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
 
 # STBL_ENT's decode inner loop (the reader's hot path): built by the host compiler at -O3 on its own (through nvcc it would get
 # -O2 and the decode would not inline: 1.13 against 4.02 GB/s a thread, a decode benchmark, 11-24); no -march / -mcpu (no difference)

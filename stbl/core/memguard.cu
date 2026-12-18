@@ -346,4 +346,5 @@ void mg_shrink(stbl_model *m, uint64_t bytes, int why) {}
 void mg_grow(stbl_model *m, uint64_t bytes) {}
 void mg_poll(stbl_model *m) {}
 void mg_close(stbl_model *m) {}
+bool mg_free(stbl_model *, bool) { return true; }  // mg_open above never opened a guard: nothing to unmap
 #endif  // STBL_HIP
