@@ -1,0 +1,50 @@
+name: cpu-checks
+
+# Checks that need no GPU toolchain and no weights: the software E4M3 codec
+# oracle (host-compiled against the fake HIP headers in stbl/testhip), the
+# Qwen CPU oracles for the issue #8 software kernels, the doctor and CLI
+# python suites, and CUDA/HIP Makefile dry-runs (the HIP one against the
+# fake hipcc/rocminfo in .github/fakes/bin). The gfx1151 hardware run stays
+# manual (issue #10, scripts/validate_halo.sh).
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpu-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: E4M3 codec oracle
+        run: |
+          g++ -std=c++17 -O2 -DSTBL_HIP=1 -D__host__= -D__device__= -D__forceinline__=inline \
+            -Istbl/testhip -Istbl stbl/test_e4m3_codec.cpp -o /tmp/test_e4m3
+          /tmp/test_e4m3
+      - name: Directed-rounding oracle (HIP shim)
+        run: |
+          g++ -std=c++17 -O2 -DSTBL_HIP=1 -D__host__= -D__device__= -D__forceinline__=inline \
+            -Istbl/testhip -Istbl stbl/test_directed_rounding.cpp -o /tmp/test_dir_rnd
+          /tmp/test_dir_rnd
+      - name: Qwen CPU oracles (issue #8 math)
+        run: python3 stbl/test_qwen_cpu_oracle.py
+      - name: doctor suite
+        run: python3 stbl/test_doctor.py
+      - name: CLI args suite
+        run: python3 stbl/test_cli_args.py
+      - name: CUDA dry-run smoke
+        run: |
+          make -C stbl GPU_BACKEND=cuda -n > /tmp/dry-cuda.txt
+          grep -q "libstbl.so" /tmp/dry-cuda.txt
+          ! grep -q -- "-DSTBL_HIP" /tmp/dry-cuda.txt
+      - name: HIP dry-run smoke (fake hipcc/rocminfo)
+        run: |
+          PATH="$PWD/.github/fakes/bin:$PATH" make -C stbl GPU_BACKEND=hip -n > /tmp/dry-hip.txt
+          grep -q -- "-DSTBL_HIP=1" /tmp/dry-hip.txt
+          grep -q "hip_stubs" /tmp/dry-hip.txt
+          grep -q "gfx1151" /tmp/dry-hip.txt

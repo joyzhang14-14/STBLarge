@@ -115,6 +115,9 @@ uint8_t *dslot_alloc(stbl_model *m, const std::vector<std::string> &paths, int &
     const int kept = tmp ? slots : slots - take;
     const auto t0 = std::chrono::steady_clock::now();
     const double u0 = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+#ifdef STBL_HIP
+    return no("direct slots (cuMem host NUMA mapping) are not available in the HIP build");
+#else
     CUmemAllocationProp prop = {};
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
     prop.location.type = CU_MEM_LOCATION_TYPE_HOST_NUMA, prop.location.id = 0;
@@ -169,6 +172,7 @@ uint8_t *dslot_alloc(stbl_model *m, const std::vector<std::string> &paths, int &
             u0 + std::chrono::duration<double>(t2 - t0).count(), std::chrono::duration<double>(t1 - t0).count(),
             std::chrono::duration<double>(t2 - t1).count());
     return (uint8_t *)ptr;
+#endif  // !STBL_HIP (the driver-API body above does not compile on HIP; the early return is the HIP path)
 }
 
 // A piece holds at most kPiece bytes of codes (and at most kPiece / 16 of scales: ExpSeg::sdiv >= 16). A stage holds its

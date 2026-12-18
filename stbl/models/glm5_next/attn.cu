@@ -10,6 +10,9 @@
 // Not a compile unit: stbl/model.cu includes it inside the anonymous namespace, after models/glm5_next/recipe.cu.
 
 void glm_attn_pre(stbl_model *m, const GlmLayer &W, const float *x, int n) {
+#ifdef STBL_HIP
+    throw std::runtime_error("glm_attn_pre: FP8 attention quantization is not available in the HIP build (see docs/strix-halo.md)");
+#endif
     const Cfg &c = m->c;
     GlmState &s = *glm_of(m);
     const GlmCfg &h = s.c;
