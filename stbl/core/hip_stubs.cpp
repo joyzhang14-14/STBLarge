@@ -683,17 +683,17 @@ extern "C" const char *stbl_p7c_str(int i) {
 extern "C" void stbl_qv_mm_forget(const void *) {}
 extern "C" int stbl_hv_need_bytes(const char *, long, long long *, char *err, int len) {
     stbl_qv_err_write(err, len, "Hy4 vision is not available on HIP");
-    return 1;
+    return -1;
 }
 extern "C" int stbl_gv_need_bytes(const char *, long, long long *, char *err, int len) {
     stbl_qv_err_write(err, len, "GLM vision is not available on HIP");
-    return 1;
+    return -1;
 }
 extern "C" void stbl_hy_mrope_rows(float *, const float *, const int *, int, int, int, int, cudaStream_t) {
     throw std::runtime_error("stbl_hip_stub: Hy4 vision mRoPE is not available on HIP");
 }
 
 // No Qwen PTX scratch was allocated in the HIP build.
-int stbl_qw_xpipe_forget() { return 0; }
-int stbl_qw_shpipe_forget() { return 0; }
-size_t stbl_qw_qsa_par_forget() { return 0; }
+extern "C" int stbl_qw_xpipe_forget() { return 0; }
+extern "C" int stbl_qw_shpipe_forget() { return 0; }
+extern "C" size_t stbl_qw_qsa_par_forget() { return 0; }
