@@ -9,6 +9,7 @@ import io
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -59,6 +60,7 @@ class Fake(doctor.Host):
                     f.write(text)
         self.a = {"sys": ("Linux", "6.17.0-test", "aarch64"), "page": 4096, "memlock": (-1, -1), "uring": 0,
                   "smi": [("NVIDIA GB10", "12.1", "580.178.04")], "cudav": 13000, "lib_error": None, "odirect": 0,
+                  "agents": [], "rocmv": None, "hip_error": "libamdhip64.so: cannot open shared object file", "nvcc": True, "hipcc": False,
                   "py": (3, 12, 3), "pkgs": {"tokenizers": "0.22.2", "numpy": "2.5.3", "huggingface_hub": "0.36.2", "torch": "2.15.0",
                                              "transformers": "4.57.6", "sympy": "1.14.0", "safetensors": "0.8.0", "pillow": "12.3.0"},
                   "host": "spark-test", "user": "someone", **kw}
@@ -70,6 +72,10 @@ class Fake(doctor.Host):
     def uring(self): return self.a["uring"]
     def smi(self): return self.a["smi"]
     def cuda_driver(self): return self.a["cudav"]
+    def agents(self): return self.a["agents"]
+    def rocm_version(self): return self.a["rocmv"]
+    def hip_lib_error(self): return self.a["hip_error"]
+    def has_tool(self, name): return self.a[name]
     def lib_error(self, lib): return self.a["lib_error"]
     def o_direct(self, path): return self.a["odirect"]
     def package(self, name): return self.a["pkgs"].get(name)
@@ -206,6 +212,24 @@ c, r, _ = rows(Fake("cu12", cudav=12080))
 check("driver CUDA 12.8, toolkit 13.0.3: FAIL", c == 2 and r["GPU"]["status"] == "FAIL" and "13.0.3" in r["GPU"]["now"], r["GPU"])
 c, r, _ = rows(Fake("cu131", toolkit="13.1.0"))
 check("driver CUDA 13.0, toolkit 13.1: ok (same major)", r["GPU"]["status"] == "ok", r["GPU"])
+c, r, _ = rows(Fake("halo", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None))
+check("gfx1151 + ROCm: GPU ok", r["GPU"]["status"] == "ok" and "gfx1151" in r["GPU"]["now"] and "7.2.1" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("halo_nolib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1"))
+check("gfx1151 without libamdhip64: FAIL names it", r["GPU"]["status"] == "FAIL" and "libamdhip64" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("wrong_agent", smi="nvidia-smi not found", cudav=None, agents=["gfx1030"], rocmv="6.4.0", hip_error=None))
+check("non-gfx1151 agent: warn names it", r["GPU"]["status"] == "warn" and "gfx1030" in r["GPU"]["now"] and "no gfx1151" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("halo_badlib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None,
+                    nvcc=False, hipcc=True, lib_error="libamdhip64.so: undefined symbol"))
+check("HIP library load error: fix names GPU_BACKEND=hip", "GPU_BACKEND=hip" in r["engine library"]["fix"], r["engine library"])
+c, r, _ = rows(Fake("dual_stack_badlib", hip_error=None, lib_error="libcuda.so.1: cannot open shared object"))
+check("dual stack (nvcc + hipcc): plain fix wins", "GPU_BACKEND=hip" not in r["engine library"]["fix"], r["engine library"])
+c, r, _ = rows(Fake("halo_notbuilt", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None,
+                    nvcc=False, hipcc=True, built=False))
+check("HIP machine, library not built: fix names GPU_BACKEND=hip", "GPU_BACKEND=hip" in r["engine library"]["fix"], r["engine library"])
+c, r, _ = rows(Fake("both_stacks", agents=["gfx1151"], rocmv="7.2.1", hip_error=None))
+check("both stacks: NVIDIA line wins", r["GPU"]["status"] == "ok" and "NVIDIA" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("probe_failed", smi="nvidia-smi not found", cudav=None, agents="rocminfo: TimeoutExpired"))
+check("ROCm probe failure: FAIL names the reason", r["GPU"]["status"] == "FAIL" and "TimeoutExpired" in r["GPU"]["now"], r["GPU"])
 
 c, r, _ = rows(Fake("nolib", built=False))
 check("library not built: FAIL, make", c == 2 and r["engine library"]["fix"].startswith("make -C"), r["engine library"])
@@ -347,6 +371,35 @@ check("no file written or changed (machine, state directory, checkpoints, cache)
 with open(os.path.join(h.state, "calib.json"), "a") as f:  # counter-example: one byte more is seen
     f.write(" ")
 check("counter-example: a byte written is seen", tree_digest(*DIRS) != after)
+
+# run.py check_lib messages by toolchain present (subprocess: run.py imports numpy, stubbed here).
+def check_lib_msg(tools, lib):
+    bindir = os.path.join(TMP, "tools-" + "-".join(tools or ["none"]))
+    os.makedirs(bindir, exist_ok=True)
+    for t in tools:
+        p = os.path.join(bindir, t)
+        if not os.path.exists(p):
+            open(p, "w").write("#!/bin/sh\nexit 0\n")
+            os.chmod(p, 0o755)
+    env = {**os.environ, "PATH": bindir, "CUDA_HOME": os.path.join(TMP, "no-cuda"), "ROCM_HOME": os.path.join(TMP, "no-rocm")}
+    code = ("import sys, types; sys.modules.setdefault('numpy', types.ModuleType('numpy'));"
+            "sys.path.insert(0, sys.argv[2]); import run; run.check_lib(sys.argv[1])")
+    r = subprocess.run([sys.executable, "-c", code, lib, HERE], capture_output=True, text=True, env=env)
+    return r.stderr
+
+
+missing_lib = os.path.join(TMP, "never-built-libstbl.so")
+bad_lib = os.path.join(TMP, "bad-libstbl.so")
+open(bad_lib, "wb").close()
+check("check_lib missing, nvcc only: built-with-make only", "GPU_BACKEND" not in check_lib_msg(["nvcc"], missing_lib), "")
+check("check_lib missing, neither tool: CUDA toolkit hint", "CUDA toolkit's nvcc" in check_lib_msg([], missing_lib), "")
+_m = check_lib_msg(["hipcc"], missing_lib)
+check("check_lib missing, hipcc only: HIP hint leads, no CUDA demand", "GPU_BACKEND=hip" in _m and "needs the CUDA toolkit" not in _m, _m)
+check("check_lib missing, both tools: no hint", "GPU_BACKEND" not in check_lib_msg(["nvcc", "hipcc"], missing_lib), "")
+_m = check_lib_msg(["hipcc"], bad_lib)
+check("check_lib unloadable, hipcc only: ROCm runtime named", "GPU_BACKEND=hip" in _m and "ROCm runtime" in _m, _m)
+_m = check_lib_msg([], bad_lib)
+check("check_lib unloadable, no tools: CUDA runtime (unchanged)", "CUDA runtime" in _m and "GPU_BACKEND" not in _m, _m)
 
 print(f"test_doctor: {len(FAILED)} failed")
 sys.exit(1 if FAILED else 0)
