@@ -17,6 +17,7 @@ __pycache__/
 !/scripts/compare.py
 !/scripts/cmp_build.sh
 !/scripts/prompts_train.json
+!/scripts/validate_halo.sh
 !/scripts/f12/
 !/scripts/cluster/
 /scripts/cluster/expertd

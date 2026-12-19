@@ -563,6 +563,7 @@ void stbl_close(stbl_model *m) {
         for (const auto &g : m->gexec)
             if (g.second) cudaGraphExecDestroy(g.second);
         stbl_sgpu_forget(m);
+#ifndef STBL_HIP  // HIP d_pos belongs to the allocation ledger; CUDA host-NUMA VMM is compiled out.
         if (m->d_pos) cuMemFree(m->d_pos), m->d_pos = 0;  // STBL_GRAPH's position (cuMemAlloc: not the ledger's)
         // the expert cache's host NUMA memory, as dslot_alloc made it (m->ec_map; dslot itself may have been cleared since): each
         // part tried even when one fails; the reserved range only when all are out
@@ -599,6 +600,7 @@ void stbl_close(stbl_model *m) {
                                : "stbl: close: the expert cache's host NUMA mapping (%.2f GiB) could not all be unmapped: kept till the process ends\n",
                     gib);
         if (m->ec_map && ok) m->ec.mem = nullptr, m->ec_map = 0;
+#endif
     }
     if (m) mg_free(m, false);  // the guard (its bands are gone above, or kept: STBL_CLOSE_FREE=0)
     if (m) pft_free(m->pft), m->pft = nullptr;

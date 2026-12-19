@@ -100,7 +100,7 @@
 
 ## 用法
 
-需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。
+需要一台 NVIDIA DGX Spark（CUDA 13）和 Python 3.12 或更高版本。AMD Strix Halo 机器（ROCm）可用 `make -C stbl GPU_BACKEND=hip` 构建 HIP 后端；哪些模型可运行、哪些被门控，见 [docs/strix-halo.md](docs/strix-halo.md)。
 
 ```bash
 git clone https://github.com/joyzhang14-14/STBLarge.git && cd STBLarge
