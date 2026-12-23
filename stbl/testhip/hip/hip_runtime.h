@@ -12,6 +12,7 @@ inline hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t*, hipGraph_t, unsi
 inline hipError_t hipEventRecordWithFlags(hipEvent_t, hipStream_t, int) { return 0; }
 inline hipError_t hipEventRecord(hipEvent_t, hipStream_t) { return 0; }
 inline hipError_t hipFuncSetAttribute(const void*, hipFuncAttribute, int) { return 0; }
+inline hipError_t hipGetLastError() { return 0; }
 template <typename T> inline T __shfl_sync(unsigned long long, T v, int, int = 32) { return v; }
 template <typename T> inline T __shfl_up_sync(unsigned long long, T v, unsigned int, int = 32) { return v; }
 template <typename T> inline T __shfl_down_sync(unsigned long long, T v, unsigned int, int = 32) { return v; }

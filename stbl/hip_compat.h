@@ -313,7 +313,11 @@ enum { cudaFuncAttributePreferredSharedMemoryCarveout = 1000001, cudaSharedmemCa
 template <typename F>
 inline hipError_t stbl_hip_func_attr(F *f, int attr, int v) {
     if (attr == cudaFuncAttributePreferredSharedMemoryCarveout) return hipSuccess;  // no HIP equivalent
-    return hipFuncSetAttribute((const void *)f, (hipFuncAttribute)attr, v);  // HIP's enum type name (verified on ROCm 10.0/10.2 headers; the CUDA spelling does not exist in HIP)
+    const hipError_t e = hipFuncSetAttribute((const void *)f, (hipFuncAttribute)attr, v);  // HIP's enum type name (verified on ROCm 10.0/10.2 headers; the CUDA spelling does not exist in HIP)
+    // The caller gets the failure here. Left as the thread's last error it would fail the next launch(), whose own
+    // check (ops/common.cuh) reads hipGetLastError.
+    if (e != hipSuccess) (void)hipGetLastError();
+    return e;
 }
 #define cudaFuncSetAttribute stbl_hip_func_attr
 // Driver-API types the band-mapping headers name (bodies compiled out on HIP, see above).
