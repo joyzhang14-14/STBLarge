@@ -383,6 +383,34 @@ def section_speed():
     res["reported"]["read_rate"] = rows
 
 
+def section_hip_gate():
+    # HIP load gate (issue #8): stbl_open of a Qwen4Exp directory stops by name on a HIP build, before
+    # any weight file is read (make_recipe reads only config.json, then the gate fires). The probe runs
+    # everywhere (a temp config.json only, plus the load's setenv defaults); it counts only under
+    # STBL_TEST_HIP=1, which the Strix Halo validation run sets. On a CUDA build the same call fails
+    # later (no weight files in the temp dir).
+    import tempfile
+    global bad
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "config.json"), "w") as f:
+            json.dump({"model_type": "qwen4_exp", "architectures": ["Qwen4ExpForConditionalGeneration"]}, f)
+        err = ctypes.create_string_buffer(4096)
+        lib.stbl_open.restype = P
+        h = lib.stbl_open(os.fsencode(d), 4096, 0, err, 4096)
+        msg = err.value.decode(errors="replace")
+        gated = not h and "not available in the HIP build" in msg
+        if h:
+            lib.stbl_close.argtypes = [P]
+            lib.stbl_close(h)
+    if os.environ.get("STBL_TEST_HIP") == "1":
+        if not gated:
+            bad += 1
+        res["counted"]["hip_load_gate"] = {"differ": 0 if gated else 1, "of": 1}
+        print(f"hip load gate: {'ok' if gated else 'FAIL'}: {msg[:140]}", flush=True)
+    else:
+        res["reported"]["hip_load_gate"] = {"gated": gated, "err": msg[:160]}
+        print(f"hip load gate probe: gated={gated} (set STBL_TEST_HIP=1 on a HIP build to count it)", flush=True)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe")  # the random-weight probe's case-*.npz directory
@@ -392,6 +420,7 @@ def main():
     ap.add_argument("--no-speed", action="store_true")
     a = ap.parse_args()
     np.random.seed(1202)
+    section_hip_gate()
     section_self()
     if a.probe or a.ref:
         section_ref(a.probe, a.ref, Ckpt(a.ckpt) if a.ckpt else None)

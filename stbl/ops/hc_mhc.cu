@@ -107,7 +107,7 @@ __global__ void k_hc_pre(float *out, const float *x, const float *pre, int hc, i
     const int d = blockIdx.x * blockDim.x + threadIdx.x;
     if (d >= dim) return;
     float s = 0.f;
-    for (int j = 0; j < hc; j++) s = __fadd_rn(s, __fmul_rn(pre[j], x[(size_t)j * dim + d]));
+    for (int j = 0; j < hc; j++) s = __fadd_rn(s, hc_product_rn(pre[j], x[(size_t)j * dim + d]));
     out[d] = bf16r(s);
 }
 
@@ -122,8 +122,8 @@ __global__ void k_hc_post(float *out, const float *x, const float *res, const fl
     if (i >= hc * dim) return;
     const int j = i / dim, d = i % dim;
     float s = 0.f;
-    for (int a = 0; a < hc; a++) s = __fadd_rn(s, __fmul_rn(comb[a * hc + j], res[(size_t)a * dim + d]));
-    out[i] = bf16r(__fadd_rn(__fmul_rn(post[j], x[d]), s));
+    for (int a = 0; a < hc; a++) s = __fadd_rn(s, hc_product_rn(comb[a * hc + j], res[(size_t)a * dim + d]));
+    out[i] = bf16r(__fadd_rn(hc_product_rn(post[j], x[d]), s));
 }
 
 }  // namespace

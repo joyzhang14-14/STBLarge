@@ -6,6 +6,16 @@
 
 namespace {
 
+// Preserve the BF16 model's separate FP32 roundings. HIP Clang can contract
+// __fadd_rn(sum, __fmul_rn(a, b)) into v_fmac_f32 even for explicit intrinsics.
+__device__ __forceinline__ float hc_product_rn(float a, float b) {
+    float product = __fmul_rn(a, b);
+#if defined(STBL_HIP) && defined(__HIP_DEVICE_COMPILE__)
+    asm("" : "+v"(product));  // register-only barrier, no memory or wave synchronization
+#endif
+    return product;
+}
+
 // Hyper-connection mixes: mixes[m] = (hc_fn[m] . x) * rsqrt(mean(x^2) + eps) over the flattened
 // hc*dim stream, then the official hc_split_sinkhorn. One block of 256 threads.
 // The mix dot products, one block per row (its first warp: lane-strided sums, then the warp tree), and

@@ -26,11 +26,38 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     // and a hardware queue per stream: a stream must not hold up the read copies of a stream that would share its queue
     // (18+ streams with the io_uring copy streams; 8 queues by default)
     setenv("CUDA_DEVICE_MAX_CONNECTIONS", "32", 0);
+#ifdef STBL_HIP
+    // Defaults for the HIP build, set before any recipe reads its switches (recipes set these only when
+    // unset, so an explicit user setting still wins and meets the off-value stubs in core/hip_stubs.cpp).
+    // Layer-wise prefill needs tensor kernels HIP does not have here: prompts run as forwards of at most
+    // 8 positions through the GEMV kernels (slower prefill, same tokens; docs/strix-halo.md).
+    // An empty value counts as unset everywhere these are read (the layerwise reader and the recipe
+    // setters both treat "" as absent), so the preset must treat it that way too.
+    if (const char *pl = getenv("STBL_PREFILL_LAYERWISE"); !pl || !pl[0]) {
+        setenv("STBL_PREFILL_LAYERWISE", "0", 0);
+        fprintf(stderr, "stbl: HIP build: layer-wise prefill off by default (STBL_PREFILL_LAYERWISE=0): prompts run as forwards of %d positions\n", kMaxPos);
+    }
+    if (const char *xb = getenv("STBL_PF_XBATCH"); !xb || !xb[0]) setenv("STBL_PF_XBATCH", "0", 0);
+    if (const char *xs = getenv("STBL_PF_XSUM"); !xs || !xs[0]) setenv("STBL_PF_XSUM", "0", 0);
+    if (const char *fg = getenv("STBL_PF_FP8GEMM"); !fg || !fg[0]) setenv("STBL_PF_FP8GEMM", "0", 0);
+#endif
     const size_t uploaded0 = g_uploaded;  // this load's resident weights (stbl_model::resident)
     std::string e;
     std::string dir = path;
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
     m->recipe = make_recipe(dir);
+#ifdef STBL_HIP
+    // Qwen4Exp/Qwen4-MoE decode attention (qk post, KV write, index, QSA) and the NVFP4/MXFP8 block-scaled
+    // expert and dense kernels are PTX tensor instructions with no gfx1151 form (core/hip_stubs.cpp) and no
+    // software replacement yet. Stop at load, naming it, instead of mid-token (docs/strix-halo.md, issue #8).
+    // Inkling 2 stops here for the same reason: its attn, dense, and vision kernels are PTX and its
+    // block-scaled FP4/FP8 MMA units are arch-a only (core/hip_stubs.cpp). Mistral Large 5 stops here
+    // too: its tensor-core prefill (kernels_ml5_xtc) and vision kernels are PTX.
+    if (!strcmp(m->recipe->name(), "qwen4_exp") || !strcmp(m->recipe->name(), "qwen4_moe") || !strcmp(m->recipe->name(), "inkling2") || !strcmp(m->recipe->name(), "mistral_large5"))
+        throw std::runtime_error(std::string(m->recipe->name()) +
+                                 ": not available in the HIP build: its attention and NVFP4/MXFP8 kernels need PTX tensor "
+                                 "instructions gfx1151 does not have (see docs/strix-halo.md)");
+#endif
     if (!m->f.open(dir, e)) throw std::runtime_error(e);
     const StDir &f = m->f;
     CkptMeta g;  // config.json (safetensors.cpp), then the recipe's records (DeepSeek-V4.1: the Engram layout)
@@ -57,6 +84,17 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
                                  "sort's, for up to 32 routed experts; the checkpoint routes " + std::to_string(c.topk));
     m->ctx = ctx;
     // the compute stream at the highest priority: work on the copy streams only takes the SMs it leaves
+#ifdef STBL_HIP
+    {  // the kernels hardcode 32-lane warps (threadIdx.x / 32, butterfly masks): gfx1151 wave32 matches,
+       // wave64 would silently miscompute. Assert instead of trusting the mode.
+        int dev = 0, ws = 0;
+        CK(cudaGetDevice(&dev));
+        CK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, dev));
+        if (ws != 32)
+            throw std::runtime_error("stbl: HIP build needs a wave32 device (warp size 32); this device reports warp size " +
+                                     std::to_string(ws));
+    }
+#endif
     int prio_lo, prio_hi;
     CK(cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi));
     CK(cudaStreamCreateWithPriority(&m->st, cudaStreamNonBlocking, prio_hi));
@@ -236,6 +274,10 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
                                                                                         m->lwp ? m->lwp->bytes : 0);
     if (m->sp) slots = sp_trim(m, slots, expert_bytes), m->ec.slot_bytes = expert_bytes;  // STBL_SLOT_POOLS: within what dslot_alloc kept
     m->ec.slots = slots;
+#ifdef STBL_HIP
+    if (const char *cb = getenv("STBL_CACHE_BANDS"); cb && cb[0] && atoi(cb))
+        fprintf(stderr, "stbl: STBL_CACHE_BANDS off: band mapping (cuMem) is not available in the HIP build\n");
+#else
     if (!m->ec.mem && cband_on()) {  // STBL_CACHE_BANDS (core/io_uring.cu): device memory in bands in place of one cudaMalloc
         CUmemAllocationProp prop = {};
         prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
@@ -254,6 +296,7 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         fprintf(stderr, "stbl: STBL_CACHE_BANDS: device expert cache %d slots (%.1f GiB) in %d bands of %.0f MiB\n", slots,
                 sz / (double)(1 << 30), nb, cband_bytes(gran) / 1048576.0);
     }
+#endif
     if (!m->ec.mem) CK(cudaMalloc(&m->ec.mem, (size_t)slots * expert_bytes));
     m->ds_use.assign(slots, 0);
     if (m->mg && !m->mg->base) {  // the guard unmaps bands of the host NUMA cache only
@@ -355,6 +398,14 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         CK(cudaEventCreateWithFlags(&m->wave_ev, cudaEventDisableTiming));
     }
     if (const char *gr = getenv("STBL_GRAPH"); gr && gr[0]) m->graphs = atoi(gr) != 0;
+#ifdef STBL_HIP
+    // HIP graph capture on gfx1151 replays stale device pointers into large graphs (corruption), so graphs
+    // stay off whatever STBL_GRAPH or the default said. Plain launches serialize on the stream.
+    if (m->graphs) {
+        fprintf(stderr, "stbl: HIP build: CUDA graphs off (gfx1151 graph replay is unsafe); plain launches\n");
+        m->graphs = false;
+    }
+#endif
     if (const char *fz = getenv("STBL_FUSE"); fz && fz[0]) m->fuse = atoi(fz) & 3;
     if (const char *gm = getenv("STBL_GEMV_MERGE"); gm && gm[0]) m->gmerge = atoi(gm) & 15;
     m->recipe->load(m, g, LoadStep::kSwitches);
@@ -370,7 +421,11 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
             throw std::runtime_error(why);
         }
     }
+#ifdef STBL_HIP
+    CK(cudaMalloc((void **)&m->d_pos, 4));
+#else
     CU(cuMemAlloc(&m->d_pos, 4));
+#endif
     state_build(m);  // every state buffer exists now (the draft head's too)
     {
         size_t ulog, uring;

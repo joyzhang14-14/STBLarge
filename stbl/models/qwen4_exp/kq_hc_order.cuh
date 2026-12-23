@@ -12,6 +12,9 @@
 
 #if defined(__CUDACC__) || defined(__CUDA__)
 #define HCN_HD __host__ __device__ __forceinline__
+#elif defined(__HIP__)
+#include <math.h>
+#define HCN_HD __host__ __device__ __attribute__((always_inline)) inline
 #else
 #include <math.h>
 #define HCN_HD inline
@@ -22,21 +25,21 @@ namespace hcn {
 constexpr int kThreads = 256, kWarps = 8, kPer = 16;
 
 HCN_HD float fma_rn(float a, float b, float c) {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
     return __fmaf_rn(a, b, c);
 #else
     return fmaf(a, b, c);
 #endif
 }
 HCN_HD float add_rn(float a, float b) {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
     return __fadd_rn(a, b);
 #else
     return a + b;
 #endif
 }
 HCN_HD float mul_rn(float a, float b) {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
     return __fmul_rn(a, b);
 #else
     return a * b;
