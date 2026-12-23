@@ -408,11 +408,17 @@ int stbl_qw_f11k_upmix(float *G, const void *blk, int rows, int k, const float *
 void stbl_qw_hc_mix_plain(float *x, float *inj, const float *N, const float *G, const float *injl, int n, int dim, int mode,
                           cudaStream_t st) {
     if (n <= 0) return;
+#ifdef STBL_HIP  // plain launch: HIP has no cudaLaunchKernelEx attribute form here (no attributes were set)
+    if (mode == kHf) KQ_DIM(dim, kq_hc_mix_p<kHf, D><<<dim3(GRID(dim, 256), n), 256, 0, st>>>(x, inj, N, G, injl));
+    else kq_vllm_only(dim, "stbl_qw_hc_mix_plain"), kq_hc_mix_p<kVllm, kVllmDim><<<dim3(GRID(dim, 256), n), 256, 0, st>>>(x, inj, N, G, injl);
+    cudaError_t e = cudaGetLastError();
+#else
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = dim3(GRID(dim, 256), n), cfg.blockDim = dim3(256), cfg.stream = st;  // no attributes: a plain stream launch
     cudaError_t e = cudaSuccess;
     if (mode == kHf) KQ_DIM(dim, e = cudaLaunchKernelEx(&cfg, kq_hc_mix_p<kHf, D>, x, inj, N, G, injl));
     else kq_vllm_only(dim, "stbl_qw_hc_mix_plain"), e = cudaLaunchKernelEx(&cfg, kq_hc_mix_p<kVllm, kVllmDim>, x, inj, N, G, injl);
+#endif
     if (e != cudaSuccess) throw std::runtime_error(std::string("stbl_qw_hc_mix_plain: launch failed: ") + cudaGetErrorName(e));
 }
 

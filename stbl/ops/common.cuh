@@ -21,12 +21,20 @@ namespace {
 // lets the next kernel launch. Before it a kernel only reads weights (the GEMVs load their first weight chunk), so
 // the arithmetic and its order are those of a plain launch.
 __device__ __forceinline__ void pdl_wait() {
+#ifndef STBL_HIP  // HIP has no programmatic dependent launch: stream order serializes launches, as a plain CUDA launch does
     cudaGridDependencySynchronize();
     cudaTriggerProgrammaticLaunchCompletion();
+#endif
 }
 
 // L2 prefetch of the 128-byte line holding p (weights a kernel reads first, before pdl_wait()).
-__device__ __forceinline__ void pdl_prefetch(const void *p) { asm volatile("prefetch.global.L2 [%0];" ::"l"(p)); }
+__device__ __forceinline__ void pdl_prefetch(const void *p) {
+#ifndef STBL_HIP
+    asm volatile("prefetch.global.L2 [%0];" ::"l"(p));
+#else
+    (void)p;  // a prefetch hint only; dropping it changes no values
+#endif
+}
 
 __device__ __forceinline__ float bf16r(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
@@ -88,6 +96,10 @@ static bool pdl_on() {
 template <typename... E, typename... A>
 static void launch(void (*k)(E...), dim3 grid, dim3 block, size_t smem, cudaStream_t st, A &&...a) {
     if (!grid.x || !grid.y || !grid.z) return;
+#ifdef STBL_HIP  // plain launch: HIP has no programmatic stream serialization attribute
+    k<<<grid, block, smem, st>>>(static_cast<A &&>(a)...);
+    const cudaError_t e = cudaGetLastError();
+#else
     cudaLaunchAttribute at[1];
     at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
     at[0].val.programmaticStreamSerializationAllowed = 1;
@@ -95,6 +107,7 @@ static void launch(void (*k)(E...), dim3 grid, dim3 block, size_t smem, cudaStre
     cfg.gridDim = grid, cfg.blockDim = block, cfg.dynamicSmemBytes = smem, cfg.stream = st;
     cfg.attrs = at, cfg.numAttrs = pdl_on() ? 1 : 0;
     const cudaError_t e = cudaLaunchKernelEx(&cfg, k, static_cast<A &&>(a)...);
+#endif
     if (e != cudaSuccess)
         throw std::runtime_error(std::string("kernel launch failed: ") + cudaGetErrorName(e) + " (grid " + std::to_string(grid.x) + "x" +
                                  std::to_string(grid.y) + "x" + std::to_string(grid.z) + ", block " + std::to_string(block.x) + "x" +
@@ -115,9 +128,13 @@ static int fp8_act_div() {
     return v;
 }
 __device__ __forceinline__ float div_full(float a, float b) {
+#ifdef STBL_HIP  // IEEE division here; can differ from div.full.f32 in the last ulp (docs/strix-halo.md)
+    return __fdiv_rn(a, b);
+#else
     float r;
     asm("div.full.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
     return r;
+#endif
 }
 __device__ __forceinline__ float fp8_act_scale(float amax, int div) { return div ? __fdiv_rn(amax, 448.f) : div_full(amax, 448.f); }
 // a / max(a_s, 1e-12) (the scale as max.f32 floors it), then the e4m3 conversion (cvt.rn.satfinite: saturating at +-448).

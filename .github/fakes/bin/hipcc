@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake hipcc for CI dry-runs only (make -n): prints a version, never compiles.
+echo "HIP version: 7.2.1 (fake, CI dry-run)"
+exit 0

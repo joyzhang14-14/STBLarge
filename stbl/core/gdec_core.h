@@ -26,12 +26,15 @@
 #if defined(__CUDACC__)
 #define GD_HD __host__ __device__ __forceinline__
 #define GD_UNROLL _Pragma("unroll")
+#elif defined(__HIP__)
+#define GD_HD __host__ __device__ __attribute__((always_inline)) inline
+#define GD_UNROLL _Pragma("unroll")
 #else
 #define GD_HD static inline
 #define GD_UNROLL
 #endif
 
-#if defined(__CUDA_ARCH__)
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
 #define GD_LDN32(p) __ldg((const unsigned int *)(p))  // the read-only (non-coherent) path: second-version kernels' inputs
 #define GD_LDN128(p, o_)                              \
     do {                                              \

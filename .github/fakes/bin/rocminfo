@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fake rocminfo for CI dry-runs only: one GPU agent naming gfx1151.
+cat <<'EOF'
+Agent 2
+  Name:                    gfx1151
+  Marketing Name:          Fake Strix Halo (CI dry-run)
+  Device Type:             GPU
+  Compute Unit:            40
+EOF
+exit 0

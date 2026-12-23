@@ -22,6 +22,7 @@ import ctypes
 import functools
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -65,9 +66,50 @@ def nvcc_hint(tree, built):
             f"its directory as make -C {tree} CUDA_HOME=DIR")
 
 
+@functools.cache
+def rocm_agents():
+    """[gfx names] rocminfo / rocm_agent_enumerator list (the Makefile's detection order), or a reason string."""
+    rocm = os.environ.get("ROCM_HOME", "/opt/rocm")
+    probes = [[shutil.which("rocminfo")], [os.path.join(rocm, "bin/rocminfo")],
+              [os.path.join(rocm, "bin/rocm_agent_enumerator"), "-t", "GPU"]]
+    reason = None
+    for cmd in probes:
+        if not cmd[0] or not os.access(cmd[0], os.X_OK):
+            continue
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            reason = f"{os.path.basename(cmd[0])}: {type(e).__name__}"
+            continue
+        names = list(dict.fromkeys(re.findall(r"gfx[0-9]+[a-z]*", r.stdout or "")))
+        if names:
+            return names
+    return reason or "rocminfo not found"
+
+
+def rocm(agents=None):
+    """HIP's probe: the first GPU agent rocminfo lists (agents: its answer, else the probes are run)."""
+    gpus = rocm_agents() if agents is None else agents
+    if isinstance(gpus, list) and gpus:
+        return True, f"AMD GPU ({gpus[0]})"
+    return False, gpus or "rocminfo lists no GPU agent"
+
+
+def hipcc_hint(tree, built):
+    if built:
+        return "it needs the ROCm runtime it was built against"
+    rocm = os.environ.get("ROCM_HOME", "/opt/rocm")
+    if any(os.access(os.path.join(d, "hipcc"), os.X_OK) for d in [*os.environ.get("PATH", "").split(os.pathsep), os.path.join(rocm, "bin")]):
+        return None
+    return (f"it needs ROCm's hipcc, and hipcc is neither on PATH nor in {rocm}/bin: install ROCm, or give its directory as "
+            f"make -C {tree} ROCM_HOME=DIR")
+
+
 BACKENDS = [
     {"name": "cuda", "label": "CUDA", "system": "Linux", "lib": "libstbl.so", "build": "make -C {stbl}", "device": "NVIDIA GPU",
      "models": None, "probe": nvidia, "doctor": lambda d: d.gpu(), "hint": nvcc_hint},
+    {"name": "hip", "label": "HIP", "system": "Linux", "lib": "libstbl-hip.so", "build": "make -C {stbl} GPU_BACKEND=hip",
+     "device": "AMD GPU", "models": None, "probe": rocm, "doctor": lambda d: d.gpu(), "hint": hipcc_hint},
 ]
 
 

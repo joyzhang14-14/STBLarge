@@ -1,6 +1,10 @@
 // STBLarge kernels (ops/*.cu, models/*/kernels_*.cu: a compile unit each). Activations are fp32 device buffers.
 #pragma once
+#ifdef STBL_HIP
+#include "hip_compat.h"  // HIP types and names for the portable kernels (docs/strix-halo.md)
+#else
 #include <cuda_runtime.h>
+#endif
 #include <stdint.h>
 
 #ifdef __cplusplus

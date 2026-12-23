@@ -315,13 +315,17 @@ constexpr int kSsmMax = 16384;  // SM: the largest scale tile (8 G R x k / 32 by
 // block's scales before them).
 template <int G, int R, bool S = false, bool A8 = false, bool F = false, bool SM = false>
 static void mx_cv_f(const MxCols &b, int n, int rows, int k, int widest, cudaStream_t st) {
-    static bool attr = false;
     const int extra = SM ? (8 * G * R * (k / 32) + 15) / 16 * 16 : 0;
+#ifndef STBL_HIP
+    // CUDA opt-in only: on HIP the worst-case scale tile plus static LDS can exceed
+    // the per-block limit even when the actual launch fits. Let HIP check the launch.
+    static bool attr = false;
     if (!attr) {
         cudaFuncSetAttribute(k_gemv_mxfp4_cv<G, R, S, A8, F, SM>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                              kCols * 32 / G * 36 * (int)sizeof(float) + (SM ? kSsmMax : 0));
         attr = true;
     }
+#endif
     launch(k_gemv_mxfp4_cv<G, R, S, A8, F, SM>, dim3(GRID(rows, 8 * G * R), n), 256, widest * 32 / G * 36 * (int)sizeof(float) + extra, st, b,
            rows, k);
 }
