@@ -12,14 +12,22 @@
 namespace {
 
 __device__ __forceinline__ float kq_ex2_approx(float x) {  // ex2.approx.f32 (no ftz) of x * log2 e, as Triton lowers tl.exp
+#ifdef STBL_HIP
+    return exp2f(__fmul_rn(x, 1.4426950408889634f));
+#else
     float r;
     asm("ex2.approx.f32 %0, %1;" : "=f"(r) : "f"(__fmul_rn(x, 1.4426950408889634f)));
     return r;
+#endif
 }
 __device__ __forceinline__ float kq_rcp_approx(float x) {
+#ifdef STBL_HIP
+    return __frcp_rn(x);
+#else
     float r;
     asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
     return r;
+#endif
 }
 
 // Block of 8 warps, a row (position) a warp. Lane t holds the row's VPT values at column (i / EPL) * 32 * EPL + t * EPL + i % EPL.

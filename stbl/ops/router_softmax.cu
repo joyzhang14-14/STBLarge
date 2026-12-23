@@ -39,19 +39,31 @@ RsSet g_rs[kRsMax];
 int g_rs_n = 0;  // none: off
 
 __device__ __forceinline__ float ex2_approx(float x) {  // ex2.approx.f32 (no ftz) of x * log2 e, as Triton lowers tl.exp
+#ifdef STBL_HIP  // exp2f is accurate where ex2.approx is not; results can differ from CUDA by ulps (docs/strix-halo.md)
+    return exp2f(__fmul_rn(x, 1.4426950408889634f));
+#else
     float r;
     asm("ex2.approx.f32 %0, %1;" : "=f"(r) : "f"(__fmul_rn(x, 1.4426950408889634f)));
     return r;
+#endif
 }
 __device__ __forceinline__ float rcp_approx(float x) {
+#ifdef STBL_HIP
+    return __frcp_rn(x);
+#else
     float r;
     asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
     return r;
+#endif
 }
 __device__ __forceinline__ float div_full(float a, float b) {
+#ifdef STBL_HIP
+    return __fdiv_rn(a, b);
+#else
     float r;
     asm("div.full.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
     return r;
+#endif
 }
 
 // h [rows][VPT * 32] = the softmax of bf16(s) by row (h may be s: a warp reads its whole row before it writes).

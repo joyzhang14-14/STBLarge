@@ -201,9 +201,16 @@ __global__ void k_gemv_fp8w_n(float *y, const uint8_t *w, const uint8_t *scale, 
 constexpr int kWvT = 16;
 
 __device__ __forceinline__ void e4m3x4(uint32_t v, float s, float f[4]) {  // the 4 values times s, as lut[byte] * e8m0
+#ifdef STBL_HIP  // no fp8x2 cvt intrinsic: decode the bytes directly (exact, same values and order)
+    f[0] = e4m3_value((uint8_t)(v & 0xffu)) * s;
+    f[1] = e4m3_value((uint8_t)((v >> 8) & 0xffu)) * s;
+    f[2] = e4m3_value((uint8_t)((v >> 16) & 0xffu)) * s;
+    f[3] = e4m3_value((uint8_t)((v >> 24) & 0xffu)) * s;
+#else
     const float2 lo = __half22float2(__half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t)(v & 0xffffu), __NV_E4M3)));
     const float2 hi = __half22float2(__half2(__nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t)(v >> 16), __NV_E4M3)));
     f[0] = lo.x * s, f[1] = lo.y * s, f[2] = hi.x * s, f[3] = hi.y * s;
+#endif
 }
 
 template <typename W>
