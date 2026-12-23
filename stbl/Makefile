@@ -38,8 +38,10 @@ HIP_EXCLUDE = kc10_gpu.o kc10_xbatch.cu p7c.cu pf_fp8gemm.cu hy4_xbatch.cu ops/g
 	models/hy_v4_flash/vision_tower.cpp models/hy_v4_flash/kernels_hvision.cu models/hy_v4_flash/kernels_mrope.cu \
 	hy4_pftc.cu ops/pf_tc.cu models/deepseek_v41/kernels_pftcx.cu \
 	models/inkling2/kernels_attn.cu models/inkling2/kernels_dense.cu models/inkling2/kernels_vision.cu \
-	models/inkling2/kernels_mma.cu models/inkling2/kernels_xfast.cu \
-	models/mistral_large5/kernels_ml5_xtc.cu models/mistral_large5/kernels_vision.cu
+	models/inkling2/kernels_mma.cu models/inkling2/kernels_xfast.cu models/inkling2/kernels_proj.cu \
+	ops/head_bf16.cu \
+	models/mistral_large5/kernels_ml5_xtc.cu models/mistral_large5/kernels_vision.cu \
+	models/mistral_large5/kernels_ml5_mx.cu
 HIP_STUBS = core/hip_stubs.cpp
 # hipcc puts -x hip before every source on the link line, and clang then reads a following bare host
 # object as HIP source; reset the language before the host objects (ent_decode.o, gdec_cpu.o, kc10_engine.o)

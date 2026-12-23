@@ -45,10 +45,15 @@ void pft_free(PfTmp *t);                              // (where PfTmp is complet
 // STBL_DIRECT_SLOT host NUMA memory (STBL_PF_DEVTMP: its head part; its tail keeps its own bands). The bands are what a lease
 // of memory unmaps; this switch alone measures what mapping in bands costs.
 bool cband_on() {
+#ifdef STBL_HIP
+    return false;  // the mapping below uses the CUDA driver API (core/engine_load.cu says so at load)
+#else
     const char *v = getenv("STBL_CACHE_BANDS");
     return v && v[0] && atoi(v);
+#endif
 }
 
+#ifndef STBL_HIP
 size_t cband_bytes(size_t gran) {
     const char *b = getenv("STBL_CACHE_BAND_MIB");
     const size_t band = (b && b[0] && atoi(b) > 0 ? (size_t)atoi(b) : 128) << 20;
@@ -81,6 +86,7 @@ CUdeviceptr cband_map(size_t sz, size_t gran, const CUmemAllocationProp &prop, c
     *nb = (int)((sz + band - 1) / band);
     return ptr;
 }
+#endif  // !STBL_HIP
 
 // STBL_DIRECT_SLOT: the expert cache in host NUMA memory when the checks pass (see dslot), else nullptr; on success the
 // prefill buffers' slots come off *slots and get device memory (pf_dev). STBL_MEMGUARD: mapped in bands (mg_map_bands).

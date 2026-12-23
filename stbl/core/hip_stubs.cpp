@@ -8,6 +8,7 @@
 #include "ops/common.cuh"  // k_pf_strided below: warp_sum/e8m0/to_f32/bf16r/GRID
 #include "core/kc10_api.h"
 #include "core/p7c_api.h"
+#include "models/glm5_next/vision.h"
 #include "models/hy_v4_flash/kernels.h"
 #include "models/deepseek_v41/vision_cuda.h"
 #include "models/deepseek_v41/vision_attn.h"
@@ -710,7 +711,7 @@ extern "C" int stbl_pf_tc_attn(float *, const float *, const float *, int, const
 extern "C" size_t stbl_pf_tcx_bytes(int, int, int, int) { return 0; }
 extern "C" void stbl_pf_tcx_bufs(void *, int, int, int, int) { throw std::runtime_error("stbl_hip_stub: STBL_PF_FAST=4 prefill is not available on HIP"); }
 extern "C" void stbl_pf_tcx_in(const float *, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: STBL_PF_FAST=4 prefill is not available on HIP"); }
-extern "C" int stbl_pf_tcx_experts(const uint8_t *const *, const int *, const int *, int, int, int, int, const uint64_t *, const int *, const int *, const float *, void *, int, int, float, cudaStream_t) { return 0; }
+extern "C" int stbl_pf_tcx_experts(const uint8_t *const *, const int *, const int *, int, int, int, const uint64_t *, const int *, const int *, const float *, void *, int, int, float, cudaStream_t) { return 0; }
 
 // Inkling 2's PTX units (kernels_attn/dense/vision.cu and the arch-a kernels_mma/xfast.cu) have no
 // gfx1151 form. The checkpoint stops at load (core/engine_load.cu), so these throws are a backstop.
@@ -723,7 +724,7 @@ extern "C" void stbl_ik_pv_tree_test(float *, const float *, const float *, int,
 extern "C" void stbl_ik_pv_gemv_test(float *, const float *, const float *, int, int, int, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 attention probe is not available on HIP"); }
 extern "C" void stbl_ik_gate(float *, const float *, const float *, size_t, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 attention gate is not available on HIP"); }
 extern "C" void stbl_ik_bar(float *, const float *, const float *, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 block attention is not available on HIP"); }
-extern "C" void stbl_ik_bar_tree(float *, const float *, const float *, int, int, int, const int *, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 block attention is not available on HIP"); }
+extern "C" void stbl_ik_bar_tree(float *, const float *, const float *, int, int, int, int, const int *, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 block attention is not available on HIP"); }
 extern "C" void stbl_ik_rms(float *, const float *, const float *, int, int, float, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 kernels are not available on HIP"); }
 extern "C" void stbl_ik_l2clip(float *, const float *, const float *, int, int, int, float, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 kernels are not available on HIP"); }
 extern "C" void stbl_ik_logscale(float *, const float *, int, int, int, float, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 kernels are not available on HIP"); }
@@ -731,17 +732,43 @@ extern "C" void stbl_ik_sconv(float *, float *, const float *, const float *, in
 extern "C" void stbl_ik_dconv(float *, float *, const float *, const float *, const float *, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 kernels are not available on HIP"); }
 extern "C" void stbl_ik_route(int *, float *, float *, const float *, const float *, int, int, int, float, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 router is not available on HIP"); }
 extern "C" void stbl_ik_softcap(float *, const float *, size_t, float, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 kernels are not available on HIP"); }
-extern "C" void stbl_ik_relbias(float *, const float *, const float *, int, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 bias kernels are not available on HIP"); }
+extern "C" void stbl_ik_relbias(float *, const float *, const float *, int, int, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 bias kernels are not available on HIP"); }
 extern "C" void stbl_ik_nvfp4_mm(float *, const uint8_t *, const uint8_t *, float, const uint8_t *, const uint8_t *, const float *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 NVFP4 MMA is not available on HIP"); }
 extern "C" void stbl_ik_nvfp4_mm_p(float *, const uint8_t *, const uint8_t *, const float *, const uint8_t *, const uint8_t *, const float *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 NVFP4 MMA is not available on HIP"); }
 extern "C" void stbl_ik_mx8_mm(float *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 MXFP8 MMA is not available on HIP"); }
-extern "C" void stbl_ik_mx8_mm_tree(float *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 MXFP8 MMA is not available on HIP"); }
+extern "C" void stbl_ik_mx8_mm_tree(float *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 MXFP8 MMA is not available on HIP"); }
 extern "C" int stbl_ik_xs(const void *const *, const int *, const float *const *, float *const *, int, int, int, int, float *, cudaStream_t) { return 0; }
 extern "C" void stbl_iv_cells(uint16_t *, const uint16_t *, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_embed(float *, const float *, const int *, const int *, const float *, const uint16_t *, const uint16_t *, const uint16_t *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_layernorm(float *, uint16_t *, const float *, const uint16_t *, const uint16_t *, int, int, float, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_linear(int, float *, uint16_t *, const uint16_t *, const uint16_t *, const uint16_t *, int, int, int, const uint16_t *, const int *, const float *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_patch_rows(uint16_t *, const float *, const int *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
+
+// Inkling 2's tensor-core projections and output head (kernels_proj.cu, ops/head_mma.cuh), and the GLM tower's
+// attention its vision tower calls (the tower itself links, as Mistral Large 5's does).
+extern "C" void stbl_ik_mma1(float *, const uint16_t *, const uint16_t *, const float *, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 tensor-core projection is not available on HIP"); }
+extern "C" void stbl_ik_head_mma(float *, const void *, const float *, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 tensor-core projection is not available on HIP"); }
+extern "C" void stbl_ik_proj_tree(float *, const void *, int, const float *, int, int, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 tensor-core projection is not available on HIP"); }
+extern "C" void stbl_ik_proj16(float *, const void *, const float *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 tensor-core projection is not available on HIP"); }
+extern "C" void stbl_gv_attn_v(int, float *, uint16_t *, const uint16_t *, const int *, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: GLM vision attention is not available on HIP"); }
+
+// The BF16 output head (ops/head_bf16.cu; its order 1 is a tensor-core chain). Only Qwen4Exp and Inkling 2 open one,
+// and both stop at load. No head is ever open, so the hooks every model's head calls decline with 0, as they do on CUDA.
+extern "C" void stbl_hb_open(const void *, int, int) { throw std::runtime_error("stbl_hip_stub: the BF16 output head is not available on HIP"); }
+extern "C" void stbl_hb_open_order(const void *, int, int, int, float) { throw std::runtime_error("stbl_hip_stub: the BF16 output head is not available on HIP"); }
+extern "C" void stbl_hb_bound(const void *, const float *) { throw std::runtime_error("stbl_hip_stub: the BF16 output head is not available on HIP"); }
+extern "C" void stbl_hb_close(const void *) {}
+extern "C" int stbl_hb_owns(const void *) { return 0; }
+extern "C" int stbl_hb_order(const void *) { return 0; }
+extern "C" int stbl_hb_rows(float *, const void *, const float *, int, const int *, const int *, int, int, cudaStream_t) { return 0; }
+extern "C" int stbl_hb_screen(int *, const float *, const float *, const void *, const float *, int, int, int, int, void *, cudaStream_t) { return 0; }
+extern "C" int stbl_hb_gemv(float *, const void *, const float *, size_t, int, int, int, int, int, cudaStream_t) { return 0; }
+
+// Mistral Large 5's MXFP8 trunk products (kernels_ml5_mx.cu: the packed fp8x2 conversion has no gfx1151 form).
+extern "C" unsigned stbl_ml5_mx_pack(void *, void *, const void *, const float *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 MXFP8 trunk is not available on HIP"); }
+extern "C" void stbl_ml5_mx_gemv(float *, const void *, const void *, const float *, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 MXFP8 trunk is not available on HIP"); }
+extern "C" void stbl_ml5_mx_gemv_strided(float *, const void *, const void *, const float *, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 MXFP8 trunk is not available on HIP"); }
+extern "C" void stbl_ml5_mx_gemm_pf(float *, const void *, const void *, const float *, int, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 MXFP8 trunk is not available on HIP"); }
 
 // Mistral Large 5's PTX units (kernels_ml5_xtc.cu tensor prefill, kernels_vision.cu) have no gfx1151
 // form. The checkpoint stops at load (core/engine_load.cu); these throws are a backstop.

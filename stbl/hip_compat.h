@@ -318,6 +318,9 @@ inline hipError_t stbl_hip_func_attr(F *f, int attr, int v) {
 #define cudaFuncSetAttribute stbl_hip_func_attr
 // Driver-API types the band-mapping headers name (bodies compiled out on HIP, see above).
 typedef uint64_t CUdeviceptr;
+// Stream-ordered 32-bit write (models/mistral_large5/recipe.cu). HIP takes a pointer; the default flag is 0 in both APIs.
+#define CU_STREAM_WRITE_VALUE_DEFAULT 0
+#define cuStreamWriteValue32(st, ptr, value, flags) hipStreamWriteValue32((st), (void *)(uintptr_t)(ptr), (value), (flags))
 typedef uint64_t CUmemGenericAllocationHandle;
 struct CUmemAllocationProp {
     uint64_t a[8];

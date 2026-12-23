@@ -274,6 +274,10 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
                                                                                         m->lwp ? m->lwp->bytes : 0);
     if (m->sp) slots = sp_trim(m, slots, expert_bytes), m->ec.slot_bytes = expert_bytes;  // STBL_SLOT_POOLS: within what dslot_alloc kept
     m->ec.slots = slots;
+#ifdef STBL_HIP
+    if (const char *cb = getenv("STBL_CACHE_BANDS"); cb && cb[0] && atoi(cb))
+        fprintf(stderr, "stbl: STBL_CACHE_BANDS off: band mapping (cuMem) is not available in the HIP build\n");
+#else
     if (!m->ec.mem && cband_on()) {  // STBL_CACHE_BANDS (core/io_uring.cu): device memory in bands in place of one cudaMalloc
         CUmemAllocationProp prop = {};
         prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
@@ -292,6 +296,7 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         fprintf(stderr, "stbl: STBL_CACHE_BANDS: device expert cache %d slots (%.1f GiB) in %d bands of %.0f MiB\n", slots,
                 sz / (double)(1 << 30), nb, cband_bytes(gran) / 1048576.0);
     }
+#endif
     if (!m->ec.mem) CK(cudaMalloc(&m->ec.mem, (size_t)slots * expert_bytes));
     m->ds_use.assign(slots, 0);
     if (m->mg && !m->mg->base) {  // the guard unmaps bands of the host NUMA cache only

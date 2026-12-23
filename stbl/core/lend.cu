@@ -8,6 +8,7 @@
 // their own way. At a safe point only: between two forwards, on the thread that runs them. Not a compile unit: stbl/model.cu
 // includes it last in its first anonymous namespace, so that the code before keeps its place.
 
+#ifndef STBL_HIP  // the bands are mapped with the CUDA driver API; HIP keeps the off stubs
 struct CbLease {
     int64_t id = 0;
     bool returning = false;
@@ -308,3 +309,12 @@ bool cb_close(stbl_model *m) {
     m->cb = nullptr;
     return ok;
 }
+
+#else  // STBL_HIP: no cache in bands (cband_on is false): nothing to lend, no lease to return
+uint64_t cb_lendable(stbl_model *) { return 0; }
+int64_t cb_borrow(stbl_model *, uint64_t) {
+    throw std::runtime_error("stbl_mem_borrow: STBL_CACHE_BANDS is not available in the HIP build");
+}
+int cb_return(stbl_model *, int64_t) { return -1; }
+int cb_poll(stbl_model *) { return 0; }
+#endif  // STBL_HIP
