@@ -44,14 +44,22 @@ __device__ __forceinline__ float bfw(uint16_t u) { return __uint_as_float((uint3
 __device__ __forceinline__ uint16_t bf16bits(float x) { return __bfloat16_as_ushort(__float2bfloat16_rn(x)); }
 
 __device__ __forceinline__ float ex2_approx(float x) {
+#ifdef STBL_HIP  // accurate exp2 where CUDA has ex2.approx.ftz; ulp differences possible (docs/strix-halo.md)
+    return exp2f(x);
+#else
     float r;
     asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
     return r;
+#endif
 }
 __device__ __forceinline__ float rcp_approx(float x) {
+#ifdef STBL_HIP
+    return __frcp_rn(x);
+#else
     float r;
     asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
     return r;
+#endif
 }
 // exp under fast math (Triton's tl.exp on fp32, CuTe DSL's cute.math.exp(fastmath=True)): ex2.approx(x log2e).
 __device__ __forceinline__ float exp_fast(float x) { return ex2_approx(__fmul_rn(x, kLog2e)); }
