@@ -214,6 +214,17 @@ __device__ inline float stbl_hip_fsub_rd(float a, float b) { return stbl_hip_det
 __device__ inline float stbl_hip_fsub_ru(float a, float b) { return stbl_hip_detail_rnd::fmaf_dir(a, 1.0f, -b, true); }
 __device__ inline float stbl_hip_fmaf_rd(float a, float b, float c) { return stbl_hip_detail_rnd::fmaf_dir(a, b, c, false); }
 __device__ inline float stbl_hip_fmaf_ru(float a, float b, float c) { return stbl_hip_detail_rnd::fmaf_dir(a, b, c, true); }
+// The product rounded on its own. HIP's __fmul_rn is a plain a * b, which clang fuses into a following __fadd_rn
+// (v_fmac_f32: one rounding); CUDA's intrinsic is never contracted. The empty asm hides the product from the add.
+// "#pragma clang fp contract(off)" is not enough: a negated operand turns the add into a subtraction that fuses again.
+__device__ __forceinline__ float stbl_hip_fmul_rn(float a, float b) {
+    float p = a * b;
+#ifdef __HIP_DEVICE_COMPILE__
+    asm("" : "+v"(p));  // register only: no instruction, no memory or wave synchronization
+#endif
+    return p;
+}
+#define __fmul_rn stbl_hip_fmul_rn
 #define __fadd_rd stbl_hip_fadd_rd
 #define __fadd_ru stbl_hip_fadd_ru
 #define __fsub_rd stbl_hip_fsub_rd
