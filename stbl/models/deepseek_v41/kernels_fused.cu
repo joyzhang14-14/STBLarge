@@ -163,7 +163,9 @@ union RideSmem {
 };
 template <int NP>
 __device__ __forceinline__ void hc_ride_block(HcSmem<NP> &sm, const StblHcRide &r) {
+#ifndef STBL_HIP  // no programmatic dependent launch on HIP: plain launches serialize (ops/common.cuh pdl_wait)
     cudaGridDependencySynchronize();
+#endif
     hc_dot_sinkhorn<NP>(sm, &g_hc_ride_done, r.pre, r.post, r.comb, r.scale, r.base, r.iters, r.hc_eps, r.eps, r.x, r.fn, r.dim,
                         blockIdx.x);
 }

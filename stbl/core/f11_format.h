@@ -30,6 +30,8 @@
 
 #if defined(__CUDACC__)
 #define F11_HD __host__ __device__ __forceinline__
+#elif defined(__HIP__)
+#define F11_HD __host__ __device__ __attribute__((always_inline)) inline
 #else
 #define F11_HD inline
 #endif
