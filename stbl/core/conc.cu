@@ -251,7 +251,9 @@ void conc_forward(stbl_conc &C, ConcBatch &b, float *logits_out, int *next) {
         C.ops->begin(m, C.ctx, rs, b);
         m->graph_now = m->graphs && !m->timing && !m->dump_attn;
         m->fuse_xq = (m->fuse & 2) && c.dim % 256 == 0;
+        #ifndef STBL_HIP  // graphs stay off on HIP; the stream write is the graph path's position stamp
         if (m->graph_now) CU(cuStreamWriteValue32((CUstream)m->st, m->d_pos, (uint32_t)m->pos, CU_STREAM_WRITE_VALUE_DEFAULT));
+#endif
         auto run_front = [&](int il) {
             C.ops->layer_input(m, il, C.ctx, rs, b);
             conc_block_front(C, il, rs, b);

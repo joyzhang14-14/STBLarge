@@ -16,9 +16,13 @@ constexpr int kSpan = 9;  // (kernel 4 - 1) * dilation 3: the history a position
 constexpr float kEps = 1e-6f;
 
 __device__ __forceinline__ float sqrt_approx(float x) {  // Triton's tl.sqrt on fp32
+#ifdef STBL_HIP
+    return __fsqrt_rn(x);
+#else
     float r;
     asm("sqrt.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
     return r;
+#endif
 }
 
 // 1 / rms of a stream's kDim values: kVllm the Triton kernels' sum / kDim (div.full) + eps, rsqrt; kHf torch's mean.
