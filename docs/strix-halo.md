@@ -34,6 +34,7 @@ Decode means single-token steps. Prefill means prompt processing (see the cost n
 | Qwen3.8-Flash-Next-NVFP4 (local-inference-lab and huginnfork Abliterated repos) | Gated at load | Gated at load | NVFP4 experts and MXFP8 dense projections need block-scaled MMA. Same attention gate as above. |
 | Qwen4-35B-A3B | Gated at load | Gated at load | Runs the Qwen4Exp recipe, so both gates apply. |
 | Inkling 2 | Gated at load | Gated at load | PTX attention, dense, and vision kernels plus arch-a block-scaled FP4/FP8 MMA units need tensor instructions gfx1151 does not have. |
+| Mistral Large 5 | Gated at load | Gated at load | Tensor-core prefill (`kernels_ml5_xtc`) and vision kernels are PTX with no gfx1151 form. |
 
 Gated means the load stops with a message naming the missing kernels. It never falls back to other weights or other math in silence.
 
@@ -41,7 +42,7 @@ Gated means the load stops with a message naming the missing kernels. It never f
 
 Portable (compiled by `hipcc` through `stbl/hip_compat.h`): the GEMV decode kernels and everything they call. Launch goes through plain stream launches. `pdl_wait()` and `pdl_prefetch()` are no-ops. FP8 pair decode in `gemv_n.cu` reads E4M3 bytes directly instead of the fp8x2 cvt intrinsic, same values and order.
 
-Excluded and stubbed: the layer-wise prefill tree, xsum, and FP8 GEMM prefill paths, plus the prefill bench probes and the PF_FAST=4 tensor prefill units (`pf_tc`, DeepSeek `kernels_pftcx`); GLM kc10/p7c and FP8B linears; Hy4 xbatch; Qwen NVFP4/MXFP8 experts and pipes, QSA attention, BF16/Q4 pipes, and vision; both vision towers; Inkling 2's attn, dense, and vision kernels and its arch-a FP4/FP8 MMA units. Two excluded-kernel replacements do run on HIP because their kernels are plain scalar code with no PTX: `stbl_pf_strided` (copied from `prefill_tree.cu`, bit-identical) and `stbl_kc14_make_tables` (the portable `gdec_build_gt` loop).
+Excluded and stubbed: the layer-wise prefill tree, xsum, and FP8 GEMM prefill paths, plus the prefill bench probes and the PF_FAST=4 tensor prefill units (`pf_tc`, DeepSeek `kernels_pftcx`); GLM kc10/p7c and FP8B linears; Hy4 xbatch; Qwen NVFP4/MXFP8 experts and pipes, QSA attention, BF16/Q4 pipes, and vision; both vision towers; Inkling 2's attn, dense, and vision kernels and its arch-a FP4/FP8 MMA units; Mistral Large 5's xtc prefill and vision kernels. Two excluded-kernel replacements do run on HIP because their kernels are plain scalar code with no PTX: `stbl_pf_strided` (copied from `prefill_tree.cu`, bit-identical) and `stbl_kc14_make_tables` (the portable `gdec_build_gt` loop).
 
 Follow-up software kernels, specified in issue #8: NVFP4 routed experts, MXFP8 dense projections, and QSA attention. Each needs hardware verification against CUDA output before it can ungate its model. `stbl/test_qwen_cpu_oracle.py` defines their exact-arithmetic math in stdlib-only Python (run by CI), so a software kernel can be checked against it on hardware.
 

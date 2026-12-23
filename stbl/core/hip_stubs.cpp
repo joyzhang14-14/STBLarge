@@ -13,6 +13,8 @@
 #include "models/deepseek_v41/vision_attn.h"
 #include "models/inkling2/kernels.h"
 #include "models/inkling2/vision.h"
+#include "models/mistral_large5/kernels.h"
+#include "models/mistral_large5/vision.h"
 #include "models/qwen4_exp/kq_nvfp4.h"
 #include "models/qwen4_exp/kq_dense.h"
 #include "models/qwen4_exp/kq_bf16.h"
@@ -740,3 +742,14 @@ extern "C" void stbl_iv_embed(float *, const float *, const int *, const int *, 
 extern "C" void stbl_iv_layernorm(float *, uint16_t *, const float *, const uint16_t *, const uint16_t *, int, int, float, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_linear(int, float *, uint16_t *, const uint16_t *, const uint16_t *, const uint16_t *, int, int, int, const uint16_t *, const int *, const float *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
 extern "C" void stbl_iv_patch_rows(uint16_t *, const float *, const int *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Inkling 2 vision is not available on HIP"); }
+
+// Mistral Large 5's PTX units (kernels_ml5_xtc.cu tensor prefill, kernels_vision.cu) have no gfx1151
+// form. The checkpoint stops at load (core/engine_load.cu); these throws are a backstop.
+extern "C" void stbl_ml5_xtc_limbs(int8_t *, float *, const float *, const int *, int, int, int, unsigned long long *, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 tensor prefill is not available on HIP"); }
+extern "C" void stbl_ml5_xtc(const Ml5XpfArgs &, int, int, int, int, const int8_t *, const float *, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 tensor prefill is not available on HIP"); }
+extern "C" void stbl_mv_patches(uint16_t *, const uint16_t *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 vision is not available on HIP"); }
+extern "C" void stbl_mv_rmsnorm(uint16_t *, const uint16_t *, const uint16_t *, int, int, float, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 vision is not available on HIP"); }
+extern "C" void stbl_mv_linear(int, uint16_t *, const uint16_t *, const uint16_t *, int, int, int, const int *, const float *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 vision is not available on HIP"); }
+extern "C" void stbl_mv_attention(uint16_t *, const uint16_t *, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 vision is not available on HIP"); }
+extern "C" void stbl_mv_merge(uint16_t *, const uint16_t *, int, int, int, int, cudaStream_t) { throw std::runtime_error("stbl_hip_stub: Mistral Large 5 vision is not available on HIP"); }
+extern "C" int stbl_mv_attn_check(int, int, uint32_t, long long *, char *err, int errlen) { stbl_qv_err_write(err, errlen, "Mistral Large 5 vision is not available on HIP"); return -1; }
