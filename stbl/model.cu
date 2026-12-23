@@ -197,8 +197,10 @@
 // STBL_IDX_CAND=1 (default; 0: off; with STBL_IDX_BATCH, and in the prefill): past that threshold the index source layers after
 // the candidate layer score only the keys of the kept candidate blocks (cand_blocks * cand_block of them, not all) and
 // pick among them, mapped back to keys (stbl_pf_index_cand); the picks are those of the masked full row, bit for bit.
+#ifndef STBL_HIP  // the HIP build gets memguard/io_uring's driver calls compiled out (core/hip_stubs path)
 #include <cuda.h>
 #include <cuda_runtime.h>
+#endif
 #include "core/optlib.h"  // cuBLAS when its header is here (STBL_PF_FAST): opened at run time, never linked
 #include <errno.h>
 #include <fcntl.h>
