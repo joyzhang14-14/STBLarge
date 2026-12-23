@@ -60,7 +60,7 @@ Follow-up software kernels, specified in issue #8: NVFP4 routed experts, MXFP8 d
 
 ## Validation status
 
-Not yet run on gfx1151 hardware. Issue #10 owns the run: clean HIP build, kernel and layer tests, token comparison against the official implementation (with its self-comparison beside it), bench short check, serve smoke, and the Docker smoke. `scripts/validate_halo.sh` runs that sequence end to end (the Docker smoke is opt-in via `--docker`) and writes `report.md` plus per-step logs under its output directory (use `--dry-run` to print the planned commands without executing). Its results replace the "not yet measured" notes on this page. Until then, treat the HIP build as unproven on hardware: the CUDA side is proven unchanged (identical build commands, guard-only diffs), and the HIP side is proven only to the level of dry runs, host syntax checks, and CPU oracle tests.
+`scripts/validate_halo.sh --model DIR` runs the validation on a Strix Halo machine: the HIP build, `stblarge doctor`, the kernel tests in `tests/gfx1151`, checks 1 to 3 of [CONTRIBUTING.md](../CONTRIBUTING.md) with DeepSeek-V4.1-Flash-1214, a serve smoke, and the GPU unit tests (`--docker` adds a Docker smoke). It writes `report.md` and each step's log to `validation-COMMIT/`, and packs them with each sample's `NAME.ids.json` and `NAME.json` into `validation-COMMIT.tar.gz`. Run the same command again after an interruption, and it keeps the finished runs. `--dry-run` prints the commands without running them. The HIP build is not validated until that run passes on gfx1151.
 
 ### First-compile audit (static, ROCm 7.2.1 headers)
 

@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
-# Strix Halo validation run (issue #10 of this repository): clean HIP build, doctor,
-# kernel and layer tests, token comparison against the official implementation,
-# bench short check, serve smoke, and an optional Docker smoke. Every step runs
-# even if an earlier one failed (a failed build skips the rest with a note), and
-# the full output lands in logs/ under the output directory. Paste report.md,
-# plus the raw files it names, on issue #10. Updating docs/strix-halo.md with
-# the measured numbers stays a manual step after this run.
+# Strix Halo validation run: HIP build, doctor, the gfx1151 kernel tests, checks 1 to 3 of
+# CONTRIBUTING.md on this branch, a serve smoke, the GPU unit tests, and an optional Docker smoke.
+# A failed build or a failed first generation skips the steps that need it; every other step runs
+# even if an earlier one failed. The results to attach to the pull request are packed into one
+# archive, OUT.tar.gz. Run the same command again after an interruption: finished runs are kept.
 #
 # Usage: scripts/validate_halo.sh [options]
 #   --model DIR        checkpoint directory
-#                      (default: $STBL_OFFICIAL or ~/models/DeepSeek-V4.1-Flash-1017)
-#   --out DIR          output directory (default: validation-<timestamp>)
-#   --prompt TEXT      token-comparison prompt (default: "The capital of France is")
-#   --tokens N         generated tokens for the comparison (default: 32)
-#   --bench-tokens N   bench per-turn token cap (default: 512)
+#                      (default: $STBL_OFFICIAL or ~/models/DeepSeek-V4.1-Flash-1214)
+#   --out DIR          output directory (default: validation-<commit>)
+#   --prompt TEXT      token-comparison prompt (default: check 1's prompt)
+#   --tokens N         generated tokens for the comparison (default: 256)
+#   --bench-tokens N   short check's per-turn token cap (default: 512)
 #   --port N           serve smoke port (default: 8008)
 #   --system           use python3/stblarge from PATH (no .venv creation)
-#   --skip-build       reuse the existing library and venv
-#   --skip-compare     skip the token comparison step
-#   --skip-bench       skip the bench short check
+#   --skip-build       reuse the existing library
+#   --skip-compare     skip check 1
+#   --skip-bench       skip checks 2 and 3
+#   --skip-full        skip check 3 (the 13 samples)
 #   --skip-serve       skip the serve smoke
 #   --docker           also build Dockerfile.hip and smoke its entrypoint
 #   --dry-run          print every command that would run, execute none of them
 #                      (the machine block is still collected)
+# STBL_CACHE_HEADROOM_GIB: memory kept out of the expert cache (default here: 20, which is the
+# engine's own 4 GiB plus the --reserve 16 that a 128 GB Strix Halo machine needed).
 # Exit status: 0 = every executed step passed, 1 = a step failed, 2 = preflight failed.
 set -u
 
@@ -33,11 +34,12 @@ cd "$ROOT" || exit 2
 # (which throws from the stub); pin the default so an inherited environment
 # cannot silently change what the comparison measures.
 export STBL_PREFILL_LAYERWISE=0
+export STBL_CACHE_HEADROOM_GIB=${STBL_CACHE_HEADROOM_GIB:-20}
 
-MODEL=${STBL_OFFICIAL:-$HOME/models/DeepSeek-V4.1-Flash-1017}
+MODEL=${STBL_OFFICIAL:-$HOME/models/DeepSeek-V4.1-Flash-1214}
 OUT=""
-PROMPT="The capital of France is"
-TOKENS=32
+PROMPT="Write a short story about a lighthouse keeper who finds a message in a bottle from the future."
+TOKENS=256
 BENCH_TOKENS=512
 PORT=8008
 SYSTEM=0
@@ -46,9 +48,10 @@ DOCKER_STEP=0
 SKIP_BUILD=0
 SKIP_COMPARE=0
 SKIP_BENCH=0
+SKIP_FULL=0
 SKIP_SERVE=0
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODEL=${2:?--model needs a value}; shift 2 ;;
@@ -63,18 +66,23 @@ while [ $# -gt 0 ]; do
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip-compare) SKIP_COMPARE=1; shift ;;
         --skip-bench) SKIP_BENCH=1; shift ;;
+        --skip-full) SKIP_FULL=1; shift ;;
         --skip-serve) SKIP_SERVE=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
-[ -n "$OUT" ] || OUT="validation-$(date +%Y%m%d-%H%M%S)"
+[ -n "$OUT" ] || OUT="validation-$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT/logs" || exit 2
 REPORT="$OUT/report.md"
 PLAN="$OUT/plan.txt"
 SERVE_PID=""
+LINKED=0
+DONE=""
 FAIL=0
 BUILD_OK=1
+DECODE_OK=1
+LIB=stbl/libstbl-hip.so
 SOFT=0
 : > "$REPORT"
 : > "$PLAN"
@@ -88,6 +96,8 @@ cleanup() {
         wait "$SERVE_PID" 2>/dev/null
         SERVE_PID=""
     fi
+    [ "$LINKED" = 1 ] && rm -f stbl/libstbl.so
+    LINKED=0
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
@@ -106,6 +116,7 @@ cmdline() {
 # a failure is recorded but does not poison the script exit status: used for
 # steps whose non-zero exit is a reportable condition, not a port failure
 # (doctor warnings, make clean before a successful build, bench input build).
+# With DONE=FILE (see run_step_once) a step whose output FILE exists is not run again.
 run_step() {
     name=$1; shift
     logf="$OUT/logs/$name.log"
@@ -120,7 +131,10 @@ run_step() {
         log ""
         return 0
     fi
-    if "$@" > "$logf" 2>&1; then
+    if [ -n "$DONE" ] && [ -s "$DONE" ]; then
+        log "Result: PASS (from an earlier run; full log: logs/$name.log)"
+        result=0
+    elif "$@" > "$logf" 2>&1; then
         log "Result: PASS (full log: logs/$name.log)"
         result=0
     else
@@ -144,6 +158,14 @@ run_step_soft() {
     return $_r
 }
 
+run_step_once() {
+    DONE=$1; shift
+    run_step "$@"
+    _r=$?
+    DONE=""
+    return $_r
+}
+
 skip_step() {
     log "## $1"
     log "_Skipped: $2_"
@@ -152,7 +174,7 @@ skip_step() {
 
 hipcc_bin() {
     if command -v hipcc >/dev/null 2>&1; then command -v hipcc
-    elif [ -n "${ROCM_HOME:-}" ] && [ -x "$ROCM_HOME/bin/hipcc" ]; then printf '%s\n' "$ROCM_HOME/bin/hipcc"
+    elif [ -x "${ROCM_HOME:-/opt/rocm}/bin/hipcc" ]; then printf '%s\n' "${ROCM_HOME:-/opt/rocm}/bin/hipcc"
     else return 1; fi
 }
 rocminfo_bin() {
@@ -162,16 +184,21 @@ rocminfo_bin() {
     else return 1; fi
 }
 
-# ---- machine block (issue #10 asks for it with every result) ----
+# ---- machine block ----
 log "# Strix Halo validation run"
 log ""
 log "- Date (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
-log "- Host: $(hostname 2>/dev/null)"
+log "- Commit: $(git rev-parse HEAD 2>/dev/null)"
 log "- Kernel: $(uname -r 2>/dev/null) ($(uname -s 2>/dev/null))"
 log "- Page size: $(getconf PAGESIZE 2>/dev/null)"
 if [ -r /proc/meminfo ]; then
     log "- MemAvailable: $(grep '^MemAvailable:' /proc/meminfo 2>/dev/null)"
 fi
+for f in /sys/class/drm/card*/device/mem_info_gtt_total /sys/class/drm/card*/device/mem_info_vram_total; do
+    [ -r "$f" ] && log "- ${f##*/}: $(cat "$f") bytes"
+done
+log "- amdgpu driver: $(cat /sys/module/amdgpu/version 2>/dev/null || echo "the kernel's own")"
+log "- STBL_CACHE_HEADROOM_GIB: $STBL_CACHE_HEADROOM_GIB"
 if [ -e /dev/kfd ]; then log "- /dev/kfd: present"; else log "- /dev/kfd: absent"; fi
 HIPCC=$(hipcc_bin 2>/dev/null || true)
 if [ -n "$HIPCC" ]; then
@@ -198,12 +225,14 @@ else
 fi
 log ""
 log "Model: $MODEL"
-log "Note: the python steps need a ROCm torch build (it reports device \"cuda\" under HIP)."
-log "The default pip torch wheel is a CUDA build and will fail on gfx1151; install torch"
-log "from the ROCm wheel index for your ROCm version (into .venv, or re-run with --system)."
 log ""
 
 # ---- preflight ----
+if [ ! -f "$MODEL/config.json" ] && [ "$DRY" = 0 ] && [ "$SKIP_COMPARE$SKIP_BENCH$SKIP_SERVE" != 111 ]; then
+    log "## preflight"
+    log "Result: FAIL: no checkpoint in $MODEL (config.json missing). Pass --model DIR."
+    exit 2
+fi
 if [ "$SKIP_BUILD" = 0 ]; then
     if [ -z "$HIPCC" ]; then
         if [ "$DRY" = 1 ]; then
@@ -211,7 +240,7 @@ if [ "$SKIP_BUILD" = 0 ]; then
             log ""
         else
             log "## preflight"
-            log "Result: FAIL — hipcc not found on PATH or in \$ROCM_HOME/bin. Install ROCm for gfx1151, then re-run."
+            log "Result: FAIL — hipcc not found on PATH or in ${ROCM_HOME:-/opt/rocm}/bin. Install ROCm for gfx1151, then re-run."
             exit 2
         fi
     fi
@@ -222,16 +251,14 @@ if [ "$SKIP_BUILD" = 1 ]; then
     skip_step build "--skip-build given"
     BUILD_OK=1
 else
-    run_step_soft build-clean make -C stbl GPU_BACKEND=hip clean || true
-    if run_step build-lib make -C stbl GPU_BACKEND=hip; then
-        BUILD_OK=1
+    if [ ! -s "$OUT/lib.sha256" ] || ! sha256sum -c "$OUT/lib.sha256" >/dev/null 2>&1; then
+        rm -f "$OUT/lib.sha256"
+        run_step_soft build-clean make -C stbl GPU_BACKEND=hip clean || true
+    fi
+    if run_step_once "$OUT/lib.sha256" build-lib make -C stbl GPU_BACKEND=hip; then
+        [ "$DRY" = 1 ] || sha256sum "$LIB" > "$OUT/lib.sha256" || { BUILD_OK=0; FAIL=1; }
     else
         BUILD_OK=0
-    fi
-    if [ "$BUILD_OK" = 1 ] && [ "$DRY" = 0 ] && [ ! -f stbl/libstbl.so ]; then
-        log "_Build reported success but stbl/libstbl.so is missing._"
-        BUILD_OK=0
-        FAIL=1
     fi
 fi
 
@@ -243,7 +270,7 @@ if [ "$SYSTEM" = 0 ]; then
         PY=.venv/bin/python3
         STBLARGE=.venv/bin/stblarge
     elif [ "$BUILD_OK" = 1 ]; then
-        if run_step venv bash -c 'python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"'; then
+        if run_step venv bash -c 'python3 -m venv .venv && .venv/bin/pip install -e .'; then
             PY=.venv/bin/python3
             STBLARGE=.venv/bin/stblarge
         fi
@@ -251,13 +278,22 @@ if [ "$SYSTEM" = 0 ]; then
         skip_step venv "build failed"
     fi
 fi
+# the reference and the GPU unit tests need PyTorch's ROCm build; pip's default wheel is the CUDA one
+if [ "$SYSTEM" = 0 ] && [ "$BUILD_OK" = 1 ] && ! "$PY" -c 'import torch, transformers; assert torch.version.hip' 2>/dev/null; then
+    run_step torch-rocm "$PY" -m pip install --force-reinstall "torch>=2.14.0,<3" --index-url https://download.pytorch.org/whl/rocm7.2 || true
+    run_step torch-dev "$PY" -m pip install -e ".[dev]" || true
+fi
 log "python: $PY"
 log "stblarge: $STBLARGE"
 log ""
 
 needs_build() {
     if [ "$BUILD_OK" = 0 ]; then
-        skip_step "$1" "build failed; fix the build-lib log first"
+        skip_step "$1" "build failed; see logs/build-lib.log"
+        return 1
+    fi
+    if [ "$DECODE_OK" = 0 ]; then
+        skip_step "$1" "the first generation failed; see logs/compare-branch.log"
         return 1
     fi
     return 0
@@ -269,49 +305,58 @@ if needs_build doctor; then
     run_step_soft doctor-json "$STBLARGE" doctor "$MODEL" --json || true
 fi
 
-# ---- 3. kernel and layer tests ----
-# STBL_TEST_HIP=1 makes test_qwen_nvfp4.py count the HIP load gate instead of
-# only reporting it; STBL_OFFICIAL points the checkpoint-reading tests at --model.
-for t in test_kernels test_layers test_qwen_ops test_qwen_nvfp4 test_glm_ops test_hy4_ops; do
-    if needs_build "$t"; then
-        run_step "$t" env STBL_TEST_HIP=1 STBL_OFFICIAL="$MODEL" "$PY" "stbl/$t.py" || true
+# ---- 3. gfx1151 kernel tests ----
+if needs_build gfx1151; then
+    run_step gfx1151-products "$PY" tests/gfx1151/product_rounding.py "${HIPCC:-hipcc}" || true
+    run_step gfx1151-mhc env LD_LIBRARY_PATH="${ROCM_HOME:-/opt/rocm}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$PY" tests/gfx1151/mhc_rounding.py "$LIB" || true
+    if run_step gfx1151-mxfp4-build "${HIPCC:-hipcc}" -O2 -std=c++17 --offload-arch=gfx1151 tests/gfx1151/mxfp4.cpp \
+        -Lstbl -l:libstbl-hip.so "-Wl,-rpath,$ROOT/stbl" -o "$OUT/mxfp4"; then
+        run_step gfx1151-mxfp4 "$OUT/mxfp4" || true
     fi
-done
+fi
 
-# ---- 4. token comparison: branch vs official, official self-comparison ----
+# ---- 4. check 1: branch vs official, and official vs itself in another order (prefill token by token) ----
+# The runs are not expected to match exactly (CONTRIBUTING.md): compare.py's output is the result.
 if [ "$SKIP_COMPARE" = 1 ]; then
     skip_step compare "--skip-compare given"
 elif needs_build compare; then
-    run_step compare-branch "$PY" stbl/run.py "$OUT/branch.npz" --prompt "$PROMPT" --tokens "$TOKENS" --model "$MODEL" || true
-    run_step compare-ref-a env STBL_OFFICIAL="$MODEL" "$PY" ref/run_ref.py "$OUT/ref-a.pt" --prompt "$PROMPT" --tokens "$TOKENS" || true
-    run_step compare-ref-b env STBL_OFFICIAL="$MODEL" "$PY" ref/run_ref.py "$OUT/ref-b.pt" --prompt "$PROMPT" --tokens "$TOKENS" || true
-    run_step compare-self "$PY" scripts/compare.py "$OUT/ref-a.pt" "$OUT/ref-b.pt" || true
-    run_step compare-branch-vs-ref "$PY" scripts/compare.py "$OUT/ref-a.pt" "$OUT/branch.npz" || true
-    # compare.py exits 0 even when tokens diverge (it prints the first
-    # difference); promote a divergence to a failed step so the exit status
-    # and the summary cannot claim a pass over different tokens.
-    for cstep in compare-self compare-branch-vs-ref; do
-        if grep -q "first difference at token" "$OUT/logs/$cstep.log" 2>/dev/null; then
-            log "Result override for $cstep: FAIL — tokens diverge (see logs/$cstep.log)."
-            FAIL=1
-        fi
-    done
+    if run_step_once "$OUT/branch.npz" compare-branch "$PY" stbl/run.py "$OUT/branch.npz" --prompt "$PROMPT" --tokens "$TOKENS" --model "$MODEL"; then
+        run_step_once "$OUT/official.pt" compare-official env STBL_OFFICIAL="$MODEL" "$PY" ref/run_ref.py "$OUT/official.pt" --prompt "$PROMPT" --tokens "$TOKENS" || true
+        run_step_once "$OUT/official2.pt" compare-official2 env STBL_OFFICIAL="$MODEL" "$PY" ref/run_ref.py "$OUT/official2.pt" --stepwise --prompt "$PROMPT" --tokens "$TOKENS" || true
+        run_step compare-branch-vs-official "$PY" scripts/compare.py "$OUT/official.pt" "$OUT/branch.npz" || true
+        run_step compare-official-vs-itself "$PY" scripts/compare.py "$OUT/official.pt" "$OUT/official2.pt" || true
+    else
+        DECODE_OK=0
+    fi
 fi
 
-# ---- 5. bench short check: two samples at the cap, twice ----
+# ---- 5. checks 2 and 3: two samples at the cap, twice, then all 13 ----
+BENCH=bench/$(basename "$MODEL")
+bench_run() {  # STEP OUTDIR SAMPLE [option...]
+    _step=$1; _dir=$2; _sample=$3; shift 3
+    run_step_once "$_dir/$_sample.json" "$_step-$_sample" "$PY" scripts/bench_suite.py run "$_dir" "$_sample" --bench "$BENCH" --model "$MODEL" "$@" || true
+}
 if [ "$SKIP_BENCH" = 1 ]; then
     skip_step bench "--skip-bench given"
 elif needs_build bench; then
-    if run_step bench-fetch "$PY" scripts/bench_suite.py fetch; then
-        run_step_soft bench-build "$PY" scripts/bench_suite.py build --model "$MODEL" || true
+    if run_step bench-fetch "$PY" scripts/bench_suite.py fetch --bench "$BENCH" \
+        && run_step bench-build "$PY" scripts/bench_suite.py build --bench "$BENCH" --model "$MODEL"; then
         for run_no in 1 2; do
             for sample in c-hashtable en-story; do
-                run_step "bench${run_no}-$sample" "$PY" scripts/bench_suite.py run --tokens "$BENCH_TOKENS" --model "$MODEL" "$OUT/bench$run_no" "$sample" || true
+                bench_run "short$run_no" "$OUT/out-branch-$run_no" "$sample" --tokens "$BENCH_TOKENS"
             done
-            run_step "bench${run_no}-summary" "$PY" scripts/bench_suite.py summary "$OUT/bench$run_no" || true
         done
+        if [ "$SKIP_FULL" = 1 ]; then
+            skip_step full "--skip-full given"
+        else
+            for sample in c-hashtable py-lru en-story zh-essay chat bfcl-simple_python_0 bfcl-multiple_0 bfcl-parallel_0 \
+                tau-airline-113 lbv2-66f39aa7 lbv2-66fcf2f2 lbw-en-98 lbw-zh-95; do
+                bench_run full "$OUT/out-branch" "$sample"
+            done
+            run_step full-summary "$PY" scripts/bench_suite.py summary "$OUT/out-branch" || true
+        fi
     else
-        skip_step bench-runs "bench-fetch failed (samples could not be prepared)"
+        skip_step bench-runs "the samples could not be prepared"
     fi
 fi
 
@@ -363,7 +408,18 @@ elif needs_build serve-smoke; then
     serve_smoke
 fi
 
-# ---- 7. Docker smoke (opt-in) ----
+# ---- 7. GPU unit tests ----
+# They open stbl/libstbl.so: a link to the HIP library stands in for it while they run.
+if needs_build unit-tests; then
+    if [ "$DRY" = 0 ] && [ ! -e stbl/libstbl.so ]; then ln -s libstbl-hip.so stbl/libstbl.so && LINKED=1; fi
+    # STBL_TEST_HIP=1 makes test_qwen_nvfp4.py count the HIP load gate instead of only reporting it.
+    for t in test_kernels test_layers test_qwen_ops test_qwen_nvfp4 test_glm_ops test_hy4_ops; do
+        run_step "$t" env STBL_TEST_HIP=1 STBL_OFFICIAL="$MODEL" "$PY" "stbl/$t.py" || true
+    done
+    cleanup
+fi
+
+# ---- 8. Docker smoke (opt-in) ----
 if [ "$DOCKER_STEP" = 1 ]; then
     run_step docker-build docker build -f Dockerfile.hip -t stblarge-hip . || true
     run_step docker-entrypoint docker run --rm --device=/dev/kfd --device=/dev/dri stblarge-hip --help || true
@@ -375,13 +431,16 @@ fi
 log "## Summary"
 if [ "$DRY" = 1 ]; then
     log "Dry run only. Planned commands: $PLAN"
-elif [ "$FAIL" = 0 ]; then
-    log "All executed steps passed. Paste this report on issue #10, then update"
-    log "docs/strix-halo.md (Validation status) with the measured numbers."
-else
-    log "One or more steps failed; see the Result lines above and logs/. Paste this"
-    log "report on issue #10 with the first differing element for each failure."
+    exit 0
 fi
-log "Outputs: $OUT (report.md, logs/, branch.npz, ref-a.pt, ref-b.pt, bench1/, bench2/)"
-exit "$FAIL"
+log "Failed steps: $(awk '/^## /{n = $2} /^Result: FAIL/{printf "%s ", n}' "$REPORT")"
 
+# ---- the archive: everything but the logits (.npz, .pt) and the test binary, without the home directory and the host name ----
+PACK=$(mktemp -d)
+tar -C "$OUT" --exclude='*.npz' --exclude='*.pt' --exclude='./mxfp4' -cf - . | tar -C "$PACK" -xf -
+grep -rlF "$HOME" "$PACK" | xargs -r sed -i "s#$HOME#~#g"
+HOST=$(uname -n)
+grep -rlwF "$HOST" "$PACK" | xargs -r sed -i "s#\b$HOST\b#HOST#g"
+tar -C "$PACK" -czf "$OUT.tar.gz" . && echo "Attach this file to the pull request: $OUT.tar.gz ($(du -h "$OUT.tar.gz" | cut -f1))"
+rm -rf "$PACK"
+exit "$FAIL"
