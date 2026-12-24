@@ -5,8 +5,8 @@ prefill via stbl_dsv_prefill (pure-text chunks stay on stbl_prefill).
   parts      DeepSeek-V4.1 encoding.py's image blocks (image_url, image with image/url/data/source, nested tool_result),
              ordered directly by official encoding.encode_messages(..., return_multi_modal_data=True); sources must be
              inline data:image/... URLs or base64 (no network fetch; video/audio parts are a 400).
-  tower      stbl_dsv_has_vision / stbl_dsv_encode (models/deepseek_v41/vision_api.cu): pure-CUDA ViT + Aligner loaded
-             lazily on the first encode, returning [n_span, dim] BF16.
+  tower      stbl_dsv_has_vision / stbl_dsv_encode (models/deepseek_v41/vision_api.cu; on macOS stbl/mac/vision): ViT +
+             Aligner loaded lazily on the first encode, returning [n_span, dim] BF16.
   prefill    stbl_dsv_prefill injects staged image embeddings overlapping each prefill chunk (supports chunked prefill
              and stopped-prefill resume); DeepSeek-V4.1 uses standard 1D RoPE after prefill, so already-fed spans need
              no extra engine state.
@@ -270,7 +270,8 @@ class Images:
             self._has_vis = bool(fn and fn(self.m))
         if not self._has_vis:
             raise ValueError(
-                "image: DeepSeek-V4.1 vision is unavailable (STBL_VISION=0, missing vision weights, or built without cuBLAS)"
+                "image: DeepSeek-V4.1 vision is unavailable (STBL_VISION=0, missing vision weights, built without cuBLAS, "
+                "or a Mac engine without its layer-wise prefill)"
             )
         return lib
 

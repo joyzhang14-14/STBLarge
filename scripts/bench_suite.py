@@ -198,10 +198,19 @@ def machine_state():
     """开机时长与开机以来本机跑过的测速进程数（每次 run 往 /dev/shm 里按 boot_id 命名的文件追加一行，重启即清零；
     只数 bench_suite，不数 serve / run.py / 单测）。GPU 读带宽分档随开机以来的引擎启动次数变（2026-11-19 在一台 DGX Spark 上测得），
     所以每个样本的结果都带上它。"""
-    up = float(open("/proc/uptime").read().split()[0])
+    if sys.platform == "darwin":  # macOS: no /proc; boot time from sysctl, the run count beside the other temp files
+        import re
+        import subprocess
+        import tempfile
+        bt = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True).stdout
+        boot_s = int(re.search(r"sec = (\d+)", bt).group(1))
+        up, boot, shm = time.time() - boot_s, str(boot_s), tempfile.gettempdir()
+    else:
+        up = float(open("/proc/uptime").read().split()[0])
+        boot, shm = None, "/dev/shm"
     try:
-        boot = open("/proc/sys/kernel/random/boot_id").read().strip()
-        path = f"/dev/shm/stblarge-bench-runs-{boot}"
+        boot = boot or open("/proc/sys/kernel/random/boot_id").read().strip()
+        path = f"{shm}/stblarge-bench-runs-{boot}"
         new = not os.path.exists(path)
         with open(path, "a") as f:
             f.write(f"{time.time():.0f} {os.getpid()}\n")
@@ -404,6 +413,14 @@ def run(out_path, name, bench, lib_path, tokens=0):
                 ref_keep.append(int(f[1]))
         os.environ["STBL_CONF_FORCE"] = ",".join(force)
     rnd = 0
+    # SUITE_FORCE_ND=<an earlier run's json> (measuring): each round verifies as many drafts as that run's round did, so two
+    # builds whose drafts and verify agree go through the same rounds and must give the same tokens
+    force_nd = None
+    if os.environ.get("SUITE_FORCE_ND"):
+        fp = os.environ["SUITE_FORCE_ND"]
+        if os.path.isdir(fp):  # a directory: that run's json of this sample
+            fp = os.path.join(fp, name + ".json")
+        force_nd = [p[0] for p in json.load(open(fp))["turns"][0]["passes_log"]]
     machine = machine_state()  # 机器状态（载入阶段，不进计时）：开机时长、开机以来测速进程数、载入前的空闲块；引擎载入末尾量读速
     os.environ.setdefault("STBL_BW_PROBE", "2")
     err = ctypes.create_string_buffer(512)
@@ -460,6 +477,8 @@ def run(out_path, name, bench, lib_path, tokens=0):
                 sys.exit("stbl: no top logits after a screened prefill")
             buf = buf[:k]
         fed.append(feed)
+        if os.environ.get("SUITE_DUMP_LOGITS") and not screen:  # the last prompt position's logits, per turn (comparisons)
+            np.save(f"{out_path}/{name}.t{t}.logits.npy", np.asarray(buf[-1], np.float32))
         out, tops = [nx[-1]], [top(buf[-1])]
         c1, h1 = counters(), hstats(0)
         if t == 0:
@@ -487,6 +506,8 @@ def run(out_path, name, bench, lib_path, tokens=0):
                 t2 = time.time()
                 draft_avg = 0.9 * draft_avg + 0.1 * (t2 - t1)
                 n_d = drafts_to_verify(list(conf)[:nb], cost, draft_avg)
+                if force_nd is not None:  # SUITE_FORCE_ND (measuring): the verify counts of an earlier run's SUITE_PASSES rounds
+                    n_d = min(force_nd[rnd] if rnd < len(force_nd) else n_d, nb)
             ld, lt = ctypes.c_int(0), ctypes.c_int(-1)  # 这一轮挂的叶子：验证 [token, 草稿, 叶子]
             leaf = lazy and not nospec and has_leaf and lib.stbl_draft_leaf(m, ctypes.byref(ld), ctypes.byref(lt)) == 1
             buf, g = step_n([out[-1]] + list(d)[:n_d] + ([lt.value] if leaf else []))

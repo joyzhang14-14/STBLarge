@@ -23,7 +23,15 @@ int stbl_step_n(stbl_model *m, const int *tokens, int n, float *logits, int *nex
 // The next n positions at once (any n): unless STBL_PREFILL_LAYERWISE=0 at open, layer by layer for n >= STBL_PF_MIN (prefill.cuh),
 // bit for bit as stbl_step_n in chunks of 8; else through stbl_step_n. Writes the last position's logits when logits != NULL;
 // returns the greedy token after it, or -1. Afterwards stbl_rollback has nothing to drop.
+// The Mac engine (docs/mac/engine.md, "Bits"): NOT bit for bit stbl_step_n in chunks of 8 (a pass of n >= 64 sums in
+// another FP32 order; under 64, forwards of 8 with the earlier, row-count dependent kernels), so how a prompt is cut into
+// stbl_prefill calls changes the bits (the tokens only at near ties; a cut at 4096, a whole pass, measured not to). What holds: the
+// same calls from the same state give the same bits (any run, any process, cold or warm expert cache), and a state saved
+// and loaded goes on as it would have.
 int stbl_prefill(stbl_model *m, const int *tokens, int n, float *logits);
+// The Mac engine only, any thread: on != 0 makes a running (or later) stbl_prefill stop at its next layer pass with -1 and
+// stbl_error "cancelled", the sequence half written (stbl_reset or stbl_state_load next); on = 0 clears it.
+void stbl_cancel(stbl_model *m, int on);
 // STBL_HEAD_SCREEN at open (0 off, 1 screening, 2 log only; default 1 with the draft head's FP8 output head, else 0). With 1, stbl_step / stbl_step_n without logits take the greedy
 // tokens from the certified screening of the output head (the same tokens, bit for bit the same top logit); full logits
 // (and so the top two) come with a logits buffer, from the full head.
@@ -32,7 +40,8 @@ int stbl_head_screen_mode(const stbl_model *m);
 // or -1 when the last forward was not screened.
 int stbl_top1(const stbl_model *m, float *out);
 // After a screened stbl_step_n, before anything else runs: out[i] = token tokens[i]'s logit at position rows[i] of that forward,
-// the value the full output head would give (bit for bit), at most 2 tokens a position (core/logit_at.cu); returns 0, or -1.
+// the value the full output head would give (bit for bit), at most 2 tokens a position (core/logit_at.cu); returns 0, or -1;
+// -2 (at any count) from a library that cannot (the Mac engine): the caller takes the full logits.
 int stbl_logit_at(stbl_model *m, int count, const int *rows, const int *tokens, float *out);
 // After a stbl_step_n of n positions, before anything else runs: for serve.py's Sampler at temperature T, top_k (0: none; at most
 // 512) and key (seed, choice), row j's token taking position pos[j]: a set of tokens holding every token its pick can give, cnt[j]
@@ -88,6 +97,15 @@ int stbl_pos(const stbl_model *m);
 int stbl_cache_keys(const stbl_model *m, uint64_t *keys, int cap);
 int stbl_cache_warm(stbl_model *m, const uint64_t *keys, int n);
 int stbl_cache_free_slots(const stbl_model *m);
+// The Mac engine only (a debug check, between forwards): {expert cache slots pinned, slots reading, expert store groups holding a
+// lease, Engram tickets held, a draft round open, the sequence half written, pos}; returns 7.
+int stbl_mac_idle(const stbl_model *m, int64_t *out, int n);
+// The Mac engine only, tests: the n-th expert read (kind 0, a forward's) or Engram row read (kind 1) from now fails as a
+// short read would (n 0: off). The forward that needed it fails; its pins and Engram slot are given back at once.
+int stbl_mac_fault(stbl_model *m, int kind, int n);
+// The Mac engine only, tests: every cached expert against the checkpoint's CRC32C; the differing ones (layer << 32 | expert)
+// into bad, up to cap; returns how many differ, -1 without CRCs. Slow (reads every slot): between forwards only.
+int stbl_mac_verify_experts(const stbl_model *m, uint64_t *bad, int cap);
 // STBL_SLOT_POOLS (default 1 when the expert groups' experts differ in size): the expert cache's pools, smallest slots first,
 // five numbers each into out (up to cap / 5 pools): slot bytes, expert bytes, slots, experts cached, reads into it (misses and
 // prefetches). Returns the pools (0: one slot size).

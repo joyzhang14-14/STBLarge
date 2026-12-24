@@ -65,9 +65,30 @@ def nvcc_hint(tree, built):
             f"its directory as make -C {tree} CUDA_HOME=DIR")
 
 
+def apple_silicon():
+    """Metal's probe: an Apple silicon Mac (arm64), its chip named by sysctl."""
+    if platform.machine() != "arm64":
+        return False, f"this Mac is {platform.machine()}, not Apple silicon"
+    try:
+        r = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5)
+        chip = r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        chip = ""
+    return True, chip or "Apple silicon"
+
+
+def xcode_hint(tree, built):
+    if built:
+        return None
+    return None if shutil.which("xcrun") else "it needs Xcode's command line tools (xcode-select --install)"
+
+
 BACKENDS = [
     {"name": "cuda", "label": "CUDA", "system": "Linux", "lib": "libstbl.so", "build": "make -C {stbl}", "device": "NVIDIA GPU",
      "models": None, "probe": nvidia, "doctor": lambda d: d.gpu(), "hint": nvcc_hint},
+    # the Metal engine (stbl/mac, docs/mac): DeepSeek-V4.1 only; macOS's one library, so stbl/libstbl.dylib as CUDA's is libstbl.so
+    {"name": "metal", "label": "Metal", "system": "Darwin", "lib": "libstbl.dylib", "build": "make -C {stbl}/mac", "device": "Apple silicon GPU",
+     "models": ["deepseek_v41"], "probe": apple_silicon, "doctor": lambda d: (d.mac_machine(), d.mac_memory()), "hint": xcode_hint},
 ]
 
 
@@ -85,9 +106,10 @@ def model_type(model):
 
 
 def row_of(lib, name=None):
-    """The backend of library file lib: the one named, else the one whose file name it has, else the first."""
+    """The backend of library file lib: the one named, else the one whose file name it has, else the first of this system's (on
+    macOS, Metal's), else the first."""
     return (next((b for b in BACKENDS if b["name"] == name), None) or next((b for b in BACKENDS if b["lib"] == os.path.basename(lib)), None)
-            or BACKENDS[0])
+            or next((b for b in BACKENDS if b["system"] == SYSTEM), None) or BACKENDS[0])
 
 
 class Pick:

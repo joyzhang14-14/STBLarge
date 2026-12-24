@@ -263,11 +263,15 @@ calib(h, "spark-test")
 c, r, _ = rows(h)
 check("STBL_CALIB=0: note", r["read speed"]["status"] == "note" and "STBL_CALIB=0" in r["read speed"]["now"], r["read speed"])
 
+c, text = run(Fake("bsd", sys=("FreeBSD", "14.1", "amd64")))
+check("neither Linux nor macOS: exit 2, says what it runs on", c == 2 and "runs on Linux" in text and "nothing was checked" in text, text)
 c, text = run(Fake("mac", sys=("Darwin", "25.6.0", "arm64")))
-check("not Linux: exit 2, says what it runs on", c == 2 and "runs on Linux" in text and "nothing was checked" in text, text)
+check("macOS: the Metal row's checks, its library not built here: FAIL, the make that builds it", c == 2 and "Metal: not built" in text
+      and "machine" in text and "/mac" in text, text)
 c, text = run(doctor.Host())
-check(f"this machine ({os.uname().sysname}): " + ("not Linux, exit 2" if os.uname().sysname != "Linux" else "runs"),
-      c == 2 if os.uname().sysname != "Linux" else c in (0, 1, 2), text)
+here = os.uname().sysname
+check(f"this machine ({here}): " + ("not Linux nor macOS, exit 2" if here not in ("Linux", "Darwin") else "runs"),
+      c == 2 if here not in ("Linux", "Darwin") else c in (0, 1, 2), text)
 
 # ---- a model's files
 ds = checkpoint("DeepSeek-V4.1-Flash-1214", "deepseek_v41", ["encoding/encoding.py"])
