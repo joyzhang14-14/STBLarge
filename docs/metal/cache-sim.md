@@ -1,0 +1,180 @@
+# Expert cache simulator (Phase 3.3)
+
+The simulator replays a [route trace](route-trace.md) through an expert cache of
+a given size and reports what the cache would read from the SSD. It models which
+experts the cache holds when each layer routes. It does not model time. The code
+is in `stbl/metal/cache/`: [`cache_sim.h`](../../stbl/metal/cache/cache_sim.h)
+has the model and `cache_sim_tool.cpp` the command line.
+
+## The model
+
+A cache key is (layer, expert) over the main MoE layers. The replay starts cold
+at the first decode record and walks each token's layers in order. At layer L:
+
+1. The prefetches issued for L settle. A routed one is a prefetch hit. An
+   unrouted one is wasted and moves to the least recently used end, as the CUDA
+   engine's `STBL_PF_DEMOTE` (on by default) moves it. Several move in the
+   order they were issued, so the last one ends least recently used. The engine
+   moves them in its job map's order, which is not specified.
+2. Every routed expert already cached is a hit. It moves to the most recently
+   used end and is pinned until the layer ends.
+3. Under `tail` only, the routed experts' use counts grow.
+4. Every routed expert not cached is a demand miss. It is read on the critical
+   path, in rank order. As the CUDA engine's `expert()` does, each hit moves to
+   the most recently used end again in its turn among the misses, so the
+   layer's routes end there in rank order, the last rank most recent. Moving
+   the hits only once, before the misses, would leave a miss more recent than
+   a later-ranked hit and change which of them is evicted first.
+5. Unless L is the last layer, the prefetch mode's guesses for L+1 are read.
+   Each one takes a slot by the same eviction rule and stays in flight until
+   L+1 routes. No prefetch crosses into the next token.
+
+Eviction never takes a pinned, held or in-flight slot. A prefetch issued while L runs
+is taken to have landed when L+1 routes.
+
+| Policy | Evicts |
+|---|---|
+| `lru` | The least recently used slot. |
+| `tail` | The CUDA engine's tail scan (`core/evict_scan.cu`, `take_slot`'s loop), condition for condition. Starting from the least recently used end, it takes the lowest decayed use count among the first `tail` evictable slots. Ties go to the less recently used slot, and the scan stops at a count of 0. A use at position p adds exp((p − p0) / time constant); unrouted experts add nothing, since `STBL_HEAT_SOFT` is not modeled. After `long_after` decode positions it switches to the long tail and the long time constant, as `STBL_EVICT_LONG` does. The defaults derive from the shape as `core/knobs.cu` derives them: 640 and 2,560 for 40 × 256, with time constants 128 and 256 and a switch after 1,024 positions. |
+| `belady` | The slot whose next use is farthest away. Slots never used again go first, and ties go to the less recently used. This is optimal for demand reads, so with no prefetch it bounds every policy. With a prefetch mode it is a reference, not a bound. |
+
+| Prefetch mode | Guess for L+1 while L runs |
+|---|---|
+| `none` | Nothing. |
+| `oracle` | The token's true routes of L+1. |
+| `lookahead:N` | The top N of the trace's L+1 look-ahead scores plus the router bias (`lookahead_top`). This is the guess that `STBL_PREFETCH` (28 for Qwen4) reads. |
+| `previous` | The previous record's routes of L+1. |
+
+Every mode guesses within the token, as the engine's look-ahead does, so
+nothing prefetches layer 0: its misses are demand reads in every mode, the
+oracle included. Its cached experts still hit.
+
+**Held guesses.** By default, the guessed experts that are already cached are
+held until L+1 routes, so that a later guess in the same round cannot evict
+them. The CUDA engine's `issue()` does not hold them. With an oracle, that lets
+a round evict an expert that the next layer then reads on demand.
+`--evict-guesses` reproduces the engine's behavior in a run or a whole sweep, so
+the two can be compared.
+
+**Not modeled:**
+
+- Read timing and queueing.
+- `STBL_HEAT_SOFT`'s counts for unrouted experts. The trace does not hold the
+  layer's own router scores. The engine turns it on by default: an unrouted
+  expert at rank r from top-k + 1 to 2 × top-k (9 to 16 for Qwen4) adds
+  0.5^(r − top-k) uses. The `tail` counts are therefore the engine's with
+  `STBL_HEAT_SOFT=0`, not its defaults.
+- The stall-time guess (`STBL_SPEC_*`).
+- The L+2 prefetch (`STBL_PREFETCH2`).
+- The nursery.
+- Prefill.
+
+**Agreement with `trace_tool stats`.** With top-1 routes, a demand-only `lru`
+cache of C slots hits exactly the accesses whose reuse distance is below C. With
+more than one expert per route it hits at least that many. A layer touches all
+of its cached routes before it reads its misses, so one rank's miss cannot evict
+another rank's hit.
+
+The `tail` counts use `std::exp`. Another C library can round one differently
+and, in a rare near-tie, change a pick.
+
+## Running
+
+```sh
+make -C stbl/metal/cache tools
+S=stbl/build/metal/cache/cache_sim
+$S run --trace chat.trace --capacity 6857 --policy tail --prefetch lookahead:28
+$S sweep --trace chat.trace --json chat-sim.json
+```
+
+`sweep` runs every policy, prefetch mode and capacity, by default:
+
+- Capacities 4,000 to 8,000 in steps of 500, plus 6,857.
+- The modes `none`, `oracle`, `previous`, and `lookahead:8`, `:16` and `:28`.
+  The look-ahead modes run only when the trace holds L+1 scores.
+
+The runs are spread over threads, and the report does not depend on the thread
+count. Both commands replay 200 decode tokens before they start counting, as the
+Phase 3 replay warms its cache (`--warmup N`).
+
+Other options, taken by both commands:
+
+- `--tail T,TC,G,LT,LTC` sets the tail parameters.
+- `--keep-wrong` turns the demotion off.
+- `--evict-guesses` stops holding cached guesses.
+
+Exit status: 0 done, 1 refused, 2 bad usage.
+
+The simulator refuses:
+
+- An invalid trace.
+- A capacity below top-k, or below top-k plus the guesses one prefetch round may
+  read.
+- A look-ahead mode on a trace without L+1 scores.
+- A warm-up that leaves no token to count.
+
+## The report
+
+The JSON report (`stbl-cache-sim`, version 1) repeats the trace's header and
+lists one entry per run. The counts cover the tokens after the warm-up:
+
+| Field | Meaning |
+|---|---|
+| `hits` | The expert was cached before its layer routed, not by that layer's own prefetch. |
+| `prefetch_hits` | The prefetch issued for the layer read it. |
+| `demand_misses` | Read on the critical path. |
+| `stalled_layers` | (Token, layer) pairs with at least one demand miss. Each one waits on a read. |
+| `prefetch_reads`, `wasted_prefetches` | Reads issued for a layer, and those the layer did not route. |
+| `hit_rate` | `hits / accesses`. With no prefetch this is the Phase 0 roofline's cache hit rate, whose SSD reads per token are (1 − rate) × 320 slots. A prefetch mode also reads its wasted guesses, so its SSD reads per token are (1 − rate) × 320 slots plus the wasted ones. |
+| `covered_rate` | `(hits + prefetch_hits) / accesses`. These accesses did not wait on a read. |
+| `ssd_bytes_per_token` | Demand and prefetch reads × 4,374,528 bytes per slot, per token. |
+| `demand_bytes_per_token`, `wasted_bytes_per_token` | The parts on the critical path and wasted. |
+
+Each run also lists the same counts per layer. The report names no local path.
+
+## What is still open
+
+The plan chooses the policy and the default prefetch mode from real traces, and
+those need a CUDA capture of the pinned checkpoint
+([route-trace.md](route-trace.md#capturing-a-real-trace-on-a-cuda-host)).
+Synthetic traces test the mechanics only.
+
+The first tok/s estimate based on real routes is built from measured stage
+costs, as the [Phase 3 report](phase3-m5pro.md#the-estimate) builds its own on
+synthetic traces: the MoE sublayers of a token at 100% hits, the reads that do
+not overlap compute, and the modeled cost of the rest of a token at both of its
+bounds. A simulator run supplies the reads: `demand_bytes_per_token` at the
+measured read rate, plus one read latency per stalled layer (`stalled_layers`).
+`hit_rate` alone would understate the I/O of a prefetch mode, because it leaves
+out the wasted reads.
+
+The [Phase 0 hit-rate table](phase0-m5pro-baseline.md) is no longer the place
+for these runs. Its bandwidth-bound F11 column assumed kernels that reach
+memory bandwidth on packed bytes (53.4 against 40.2 tok/s), and
+[Phase 2.7](phase2.7-m5pro.md) measured the qualified pair within a few percent
+of BF16.
+
+## Tests
+
+```sh
+make -C stbl/metal/cache test-host test-sanitize
+```
+
+The tests cover:
+
+- Small traces worked out by hand: LRU against Belady, the tail scan's tie and
+  its tail limit, pins, the long switch, each prefetch mode, demotion and held
+  guesses.
+- Every refusal.
+- 1,050 random runs (all policies, modes, capacities, warm-ups and tail
+  parameters, with demotion and held guesses on and off) compared with a
+  reference. The reference uses a `std::list` cache, the engine's `take_slot`
+  loop and a brute-force next use. Counts and eviction order must match.
+- Belady's bound over LRU and tail.
+- Agreement with the reuse-distance histogram.
+- A sweep report that adds up and is identical with 1 and 4 threads.
+- A sweep with `--keep-wrong` and `--evict-guesses`, whose runs all report
+  both off.
+- A run whose report keeps its `--tail`, `--warmup` and flags, and a sweep with
+  no options over a trace with look-ahead scores: the default capacities,
+  modes, 200-token warm-up and derived tail parameters.

@@ -42,13 +42,16 @@ saved to host memory (stbl_state_save) and the least recently used are dropped w
 --session-budget-gib (with --session-disk-gib G, by default 16: their states go to disk in --state-dir instead, up to G GiB,
 and are read back when the conversation goes on; 0, and with --parallel N: dropped). Prefix reuse: a new conversation whose first message is a system message (with its tools) restores a
 saved state of exactly that prefix (made the first time it is seen, kept across restarts in --state-dir), so only the rest is
-prefilled; the state after a prefix is bit for bit the same as when prefilling the whole prompt, so is the output. A saved
+prefilled; the state after a prefix is bit for bit the same as when prefilling the whole prompt, so is the output (the CUDA
+engine; the Mac engine's prefill depends on how the prompt is cut, docs/mac/engine.md "Bits": there a prefix hit gives what
+the request that made the snapshot gave, and may differ at near ties from the same prompt with no snapshot). A saved
 state belongs to its engine build, its checkpoint's weights and config, and the engine switches (STBL_* variables) it was made
 with; the snapshots another build of the same model and switches saved, which this build cannot load, are removed at start
 with a line (--keep-old-prefixes: kept), and so is a snapshot of this build that does not match its checksum.
 
 --reserve GIB (run.py): memory left to other programs beyond the engine's own headroom; by default 15 GiB left free in all
-(--mode agent: 11 GiB less 4 KiB per position of ctx, 10.75 at ctx 65536); --reserve 0 gives the expert cache all it can
+(--mode agent: 11 GiB less 4 KiB per position of ctx, 10.75 at ctx 65536), on macOS 0 (--mem-cap already bounds the
+engine's whole footprint and leaves the rest free); --reserve 0 gives the expert cache all it can
 (--mode turbo). --headroom replaces the engine's own headroom (--reserve adds to it); --cache-max-gib bounds the cache.
 On exit (SIGTERM / SIGINT) the server writes the expert cache manifest (the cached experts, most used first) to --state-dir;
 on start it reads them back into free cache slots between requests.
@@ -119,6 +122,7 @@ import grammar_constraint  # noqa: E402
 import json_constraint  # noqa: E402
 import responses_api  # noqa: E402
 import session_files  # noqa: E402
+import kv_shared  # noqa: E402
 import metrics_hist  # noqa: E402
 import vision_np  # noqa: E402
 import model_registry  # noqa: E402
@@ -133,8 +137,11 @@ SHAPE_ERRORS = (TypeError, AttributeError, KeyError, IndexError, OverflowError) 
 
 def parse_body(body):
     """A request body's JSON, read as UTF-8 (RFC 8259), a leading byte order mark ignored: not an encoding json.loads would
-    guess from the bytes. UnicodeDecodeError: not UTF-8; ValueError: not JSON."""
-    return json.loads(body.decode("utf-8-sig") if body else "{}")
+    guess from the bytes. UnicodeDecodeError: not UTF-8; ValueError: not JSON; UnicodeEncodeError: a string with a lone
+    surrogate escape (\\ud800), which no UTF-8 text holds (the tokenizer refuses it)."""
+    req = json.loads(body.decode("utf-8-sig") if body else "{}")
+    json.dumps(req, ensure_ascii=False).encode("utf-8")
+    return req
 
 
 def is_loopback(host):
@@ -748,6 +755,11 @@ class PrefillStopped(Exception):
     """A prefill fed in pieces stopped between two of them (the turn's alive() said no): the engine has what was fed so far."""
 
 
+class PrefillCancelled(Exception):
+    """stbl_prefill stopped inside, at a layer pass (stbl_cancel: the client left): the engine's sequence is half written
+    (Engine.prefill_cancelled puts the session back)."""
+
+
 class Stopper:
     """A request's stop strings and stop_token_ids. cut() tells how many of a round's tokens to keep: through the token that
     completes a stop string (also one that began in earlier tokens) or that is a stop id; `hit` is what stopped it."""
@@ -787,6 +799,8 @@ class Stopper:
 
 
 class Engine:
+    cut = False  # a second SIGINT / SIGTERM: the request in progress ends at its next forward (Handler.alive)
+
     def __init__(self, a):
         self.E, self.tok = model_registry.Format(CKPT), Tok(CKPT)  # the model's chat format
         self.ids_lock = threading.Lock()  # native(): the model's own id encoder, one call at a time
@@ -861,6 +875,12 @@ class Engine:
         self.draft = dsp not in ("", "0")  # the draft head loaded (core/engine_load.cu: STBL_DSPARK set and not 0)
         self.lazy = bool(lib.stbl_draft_lazy(self.m))
         self.screen = lib.stbl_head_screen_mode(self.m) == 1
+        self.cancel_fn = getattr(lib, "stbl_cancel", None)  # the Mac engine: a prefill stopped inside when the client leaves
+        if self.cancel_fn is not None:
+            self.cancel_fn.argtypes, self.cancel_fn.restype = [ctypes.c_void_p, ctypes.c_int], None
+        self.cancelled = False  # set by the request's watcher (Handler.watch) once it called stbl_cancel
+        if self.logit_at is not None and self.logit_at(self.m, 0, None, None, None) == -2:  # a library that cannot (the Mac
+            self.logit_at = None  # engine): the lenient knob takes the full logits (light() was every such request's 500)
         self.sg_cap = self.sgpu(self.m, 0, None, 0, 0, 1.0, 0, None, None, None, None, None) if self.sgpu else -2
         if self.sg_cap > 0:  # stbl_sample_gpu's buffers: [8][cap] tokens, logits, uniforms
             self.sg_buf = (np.empty(8, np.int32), np.empty(8 * self.sg_cap, np.int32), np.empty(8 * self.sg_cap, np.float32),
@@ -883,6 +903,7 @@ class Engine:
         self.hits_misses, self.last_tok_s = self.misses(), 0.0  # as of the last turn, read by /metrics without the lock
         self.vis = None  # the model's images (models/<model_type>/vision_serve.py Images), made by the first image request
         self.load_prefixes()
+        self.kv = self.open_kv(a)  # --kv-shared: prefix snapshots also in a shared Kvrocks (kv_shared.py), or None
         # --message-checkpoints: saved states at message boundaries (mark_cuts); a state's bytes are s0 + s1 * positions, s0
         # measured here (the engine is empty after load_prefixes), s1 from each state saved at a mark
         self.mark_on, self.mark_s, self.mark_n = bool(getattr(a, "message_checkpoints", False)), None, [0, 0]  # mark_n: saved, used
@@ -919,7 +940,8 @@ class Engine:
         """Prefill ids; the greedy token after them (the last position's logits in self.logits when the output head is not
         screened, or when logits is true). In a turn that can be stopped (pf_alive set, chunk_s > 0) a long prompt goes in
         pieces, alive() asked before each: stbl_prefill is bit for bit stbl_step_n in chunks of 8 (stbl.h), so any split
-        gives the same state and the same last logits. A piece is about chunk_s seconds at the rate measured on the
+        gives the same state and the same last logits (the CUDA engine; on the Mac the pieces may change the bits at near
+        ties, and stbl_cancel makes the pieces unnecessary). A piece is about chunk_s seconds at the rate measured on the
         pieces before it (the first one, with no rate yet, PF_PROBE tokens); PrefillStopped when alive() says no."""
         full = logits or not self.screen
         if self.pf_alive is None or self.chunk_s <= 0 or (self.chunk_streams_only and not self.pf_stream):
@@ -952,7 +974,42 @@ class Engine:
         if self.vis is not None and hasattr(self.vis, "prefill"):
             return self.check(self.vis.prefill(ids, self.logits.ctypes.data if logits else None, self.pos()))
         arr = (ctypes.c_int * len(ids))(*ids)
-        return self.check(self.lib.stbl_prefill(self.m, arr, len(ids), self.logits.ctypes.data if logits else None))
+        r = self.lib.stbl_prefill(self.m, arr, len(ids), self.logits.ctypes.data if logits else None)
+        if r < 0 and self.cancelled:
+            raise PrefillCancelled()
+        return self.check(r)
+
+    def cancel(self, on):
+        """stbl_cancel (any thread): on, a prefill running or to come stops at its next layer pass; False when the library has
+        no such call."""
+        if self.cancel_fn is None:
+            return False
+        self.cancelled = bool(on)
+        self.cancel_t = time.monotonic() if on else None
+        self.cancel_fn(self.m, int(on))
+        return True
+
+    def prefill_cancelled(self, sid):
+        """After PrefillCancelled: the engine's sequence is half written and is started over (stbl_reset); session sid goes back
+        to its checkpoint (the state saved at its last history end, of this turn's prefill or an earlier one: whole either
+        way) and its message checkpoints, or is dropped when it has none. No state of the cut prompt is kept (a prefix snapshot
+        is saved only after its prefill)."""
+        s = self.store.get(sid)
+        self.cur = None  # whichever session the engine held, its sequence is the half-written one
+        self.lib.stbl_reset(self.m)
+        if s is None:
+            return
+        if s.ckpt is not None:
+            back = (s.ckpt_ids, s.ckpt, s.ckpt_imgs)
+        elif s.marks:
+            back = s.marks[-1]
+        else:
+            self.drop(sid)
+            return
+        if self.store.spill:
+            self.store.spill.forget(s)
+        # its sequence is the checkpoint's (state, tokens, images); nothing pending (Sessions.by_tokens: its checkpoints match)
+        s.hist, s.state, s.imgs, s.pending, s.disk = array("i", back[0]), back[1], list(back[2]), [], None
 
     def round_start(self):
         """A round without a draft head: no drafts (serve_conc.py's engine opens its round here)."""
@@ -1176,11 +1233,41 @@ class Engine:
                 log(f"prefix snapshot {key} dropped: {e}")
                 del self.prefixes[key]
                 self.lib.stbl_reset(self.m)
+        h = kv_shared.prefix_hash(np.asarray(prefix, np.int64).tobytes()) if self.kv else None
+        if h and (data := self.kv.get(h)) is not None:  # a local miss: the shared tier (bounded by its deadline), else prefilled
+            buf = np.frombuffer(data, np.uint8)
+            try:
+                self.load_state(buf)
+                self.prefixes[key] = buf  # (on the local disk at exit, as every snapshot)
+                self.counters["prefix_hits"] += 1
+                self.trim()
+                return ids[len(prefix):], "shared"
+            except RuntimeError as e:  # another format (cannot be, within one namespace): prefilled
+                log(f"kv-shared: state {h} not loaded: {e}")
+                self.lib.stbl_reset(self.m)
         self.prefill(prefix)
         self.prefixes[key] = self.save_state()
         self.counters["prefix_new"] += 1
+        if h:
+            self.kv.push(h, self.prefixes[key], len(prefix))  # in the background; the array is never changed after
         self.trim()
         return ids[len(prefix):], "new"
+
+    def open_kv(self, a):
+        addr = getattr(a, "kv_shared", None)
+        if not addr:
+            return None
+        name = getattr(a, "kv_namespace", None)
+        if not name:
+            t0 = time.time()
+            ws = kv_shared.weights_sample(CKPT)
+            name = kv_shared.namespace((NAMES or [MODEL])[0], kv_shared.build_id(a.lib), self.fp_detail.get("switches", {}), ws)
+            log(f"kv-shared: weights sample {ws[:12]} in {time.time() - t0:.1f}s")
+        kv = kv_shared.Shared(addr, name, getattr(a, "kv_shared_pass_file", kv_shared.DEFAULT_PASS),
+                              getattr(a, "kv_shared_deadline_s", 3.0), log=log)
+        log(f"kv-shared: {addr} ({kv.ping()}), namespace {name}: prefix snapshots looked up there after the local ones, "
+            f"new ones pushed in the background (keys {kv_shared.PREFIX}@{name}@prefix@<hash>@..., expiry 7 days)")
+        return kv
 
     def resume_feed(self, sess, ids):
         """The ids a prompt adds to sess's tokens (which it starts with)."""
@@ -1270,7 +1357,8 @@ class Engine:
         marks (--message-checkpoints): cuts in the tokens fed (message boundaries) where the state is saved as one of sess's
         message checkpoints, the prefill going on from there (as with ckpt_at).
         ckpt_at (0 < ckpt_at < the tokens fed): the first ckpt_at tokens fed are prefilled, the state saved as sess's checkpoint,
-        then the rest (the same sequence: the engine's prefill is bit for bit the same split or not).
+        then the rest (the same sequence: the engine's prefill is bit for bit the same split or not; on the Mac not bit for bit,
+        so a conversation resumed at its checkpoint and the same prompt sent fresh may differ at near ties).
         ch: a Choice picks each token from the full logits (sampling); None: greedy, the engine's own tokens.
         alive: called before each verify forward, and between the pieces of a long prefill (Engine.prefill); False (the client
         left) ends the turn there, as a cut turn (in the prefill: prefill_stopped).
@@ -1614,6 +1702,8 @@ class Engine:
         st["conversation_id"]: the session used."""
         check_calls(req["messages"])
         msgs, tools = self.placed(req["messages"]), req.get("tools") or None
+        if tools is not None and not (isinstance(tools, list) and all(isinstance(t, dict) for t in tools)):
+            raise ValueError("tools must be a list of tool objects")
         think = self.think_of(req)
         cap = self.cap_of(req)
         sampler = self.sampler_of(req, int(req.get("_choice") or 0))
@@ -1851,6 +1941,17 @@ class Engine:
         self.counters["warmed"] = done
         log(f"warm: read {done} experts of the manifest's {len(keys)} in {time.time() - t0:.1f}s")
 
+    def engine_idle(self):
+        """The Mac engine's state between forwards (stbl_mac_idle; {} with another library): nothing pinned or leased, at most
+        one Engram ticket, no draft round open, the sequence whole."""
+        f = getattr(self.lib, "stbl_mac_idle", None)
+        if f is None:
+            return {}
+        v = (ctypes.c_int64 * 7)()
+        f.argtypes, f.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+        f(self.m, v, 7)
+        return {"engine_idle": dict(zip(("pinned", "reading", "leases", "engram_tickets", "round_open", "seq_bad", "pos"), list(v)))}
+
     def stats(self):
         h, mi = self.misses()
         return {"model": MODEL, "ctx": self.ctx, "load_s": round(self.load_s, 1), "pos": self.pos(), "current": self.cur.sid if self.cur else None,
@@ -1860,13 +1961,25 @@ class Engine:
                 **({"message_checkpoints": sum(len(s.marks) for s in self.sessions.values()), "message_checkpoint_gap": self.mark_gap(),
                     "message_checkpoints_saved": self.mark_n[0], "message_checkpoints_used": self.mark_n[1]} if self.mark_on else {}),
                 **({"spill_mib": round(self.store.spill.used / 2**20, 1), **self.store.spill.counts} if self.store.spill else {}),
-                **{k: round(v, 3) if isinstance(v, float) else v for k, v in self.counters.items()}}
+                **{k: round(v, 3) if isinstance(v, float) else v for k, v in self.counters.items()},
+                **({k: round(v, 3) if isinstance(v, float) else v for k, v in self.kv.c.items()} if self.kv else {}), **self.engine_idle()}
 
 
 def rss():
-    for line in open("/proc/self/status"):
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1]) * 1024
+    """The server's resident bytes: VmRSS on Linux, the task's resident size on macOS (no /proc there: /metrics and
+    /v1/stbl/stats failed on every call), else 0."""
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None)
+        info, n = (ctypes.c_uint32 * 12)(), ctypes.c_uint32(12)  # mach_task_basic_info (MACH_TASK_BASIC_INFO = 20)
+        if libc.task_info(ctypes.c_uint32.in_dll(libc, "mach_task_self_"), 20, info, ctypes.byref(n)) != 0:
+            return 0
+        return info[2] | info[3] << 32  # resident_size, after virtual_size
+    try:
+        for line in open("/proc/self/status"):
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
     return 0
 
 
@@ -2471,6 +2584,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def handle(self):
+        """A client that left (reset, closed) or stalled past --socket-timeout-s in the middle of a request: its connection ends
+        here, not with a traceback in the log (socketserver's handle_error) for each one."""
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+
     def reply(self, code, obj, ctype="application/json"):
         body = obj.encode() if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
@@ -2586,6 +2707,17 @@ class Handler(BaseHTTPRequestHandler):
                 ("sessions", "gauge", "conversations kept in host memory", len(e.sessions)),
                 ("load_seconds", "gauge", "model load time", round(e.load_s, 1)),
                 ("resident_memory_bytes", "gauge", "resident memory of the server", rss())] + e.extra_metrics()
+        if getattr(e, "kv", None):
+            k = e.kv.c
+            rows += [("kv_shared_hits_total", "counter", "prefix snapshots read from the shared Kvrocks", k["kv_shared_hits"]),
+                     ("kv_shared_misses_total", "counter", "shared lookups that found nothing (or the server down)", k["kv_shared_misses"]),
+                     ("kv_shared_timeouts_total", "counter", "shared lookups past their deadline", k["kv_shared_timeouts"]),
+                     ("kv_shared_errors_total", "counter", "shared lookups that failed", k["kv_shared_errors"] + k["kv_shared_bad_sha"]),
+                     ("kv_shared_pushed_total", "counter", "prefix snapshots pushed to the shared Kvrocks", k["kv_shared_pushed"]),
+                     ("kv_shared_push_dropped_total", "counter", "pushes dropped (queue full)", k["kv_shared_push_dropped"]),
+                     ("kv_shared_push_errors_total", "counter", "pushes that failed", k["kv_shared_push_errors"]),
+                     ("kv_shared_fetch_bytes_total", "counter", "bytes read from the shared Kvrocks", k["kv_shared_fetch_bytes"]),
+                     ("kv_shared_fetch_seconds_total", "counter", "seconds spent reading them", round(k["kv_shared_fetch_s"], 3))]
         return "".join(f"# HELP stblarge_{n} {h}\n# TYPE stblarge_{n} {t}\nstblarge_{n}{{model=\"{MODEL}\"}} {v}\n"
                        for n, t, h, v in rows) + e.mets.text(MODEL)
 
@@ -2595,6 +2727,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:  # (the body's end is not known: the connection closes after the reply)
             self.close_connection = True
             return self.fail(400, f"Content-Length {self.headers.get('Content-Length', '')[:40]!r} is not a number")
+        if n < 0:  # read(-1) would wait for the client to close its side
+            self.close_connection = True
+            return self.fail(400, "Content-Length: the body's size in bytes required")
         if self.refused(n):  # before the body is read: a client without the key sends no body into memory
             return
         if n > self.max_body:
@@ -2609,8 +2744,12 @@ class Handler(BaseHTTPRequestHandler):
             req = parse_body(body)
         except UnicodeDecodeError as e:
             return self.fail(400, f"the request body is not UTF-8, the encoding JSON is exchanged in (RFC 8259): {e.reason} at byte {e.start}")
+        except UnicodeEncodeError as e:
+            return self.fail(400, f"the request body holds a lone surrogate escape (\\u{ord(e.object[e.start]):04x}), not text")
         except (ValueError, RecursionError):  # RecursionError: nested past Python's limit
             return self.fail(400, "bad JSON")
+        if not isinstance(req, dict):  # (req.get below)
+            return self.fail(400, "the request body must be a JSON object")
         if not self.gate():
             return
         eng, path = self.eng, self.path.split("?")[0]
@@ -2665,6 +2804,7 @@ class Handler(BaseHTTPRequestHandler):
         eng.last_sid = sid
         eng.mets.observe("request_queue_time_seconds", time.time() - t_arr)
         eng.req_t0 = t_arr
+        watch = self.watch(eng)
         try:
             if path == "/v1/stbl/drop":
                 eng.hold(sid)
@@ -2684,14 +2824,49 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.chat(req, sid, stream, bool(given))
             self.end_stream()
+        except PrefillCancelled:
+            t_cut = eng.cancel_t
+            dt = time.monotonic() - t_cut
+            watch()  # (the flag cleared before anything else runs on the engine)
+            eng.prefill_cancelled(eng.last_sid)
+            log(f"{eng.last_sid}: the client left during the prefill: stopped {dt:.2f}s after (put back in "
+                f"{time.monotonic() - t_cut - dt:.2f}s), the conversation back to its last checkpoint")
+            self.error_out(path, 503, "the prompt's prefill was stopped (the client left, or the server is closing)")
         except Exception as e:  # noqa: BLE001
             eng.drop(sid)  # its engine state may be half way: start it over next time
             eng.drop(eng.last_sid)
             log(f"{sid} error: {e!r}")
             self.error_out(path, 400 if isinstance(e, (ValueError, NotImplementedError)) else 500, str(e))  # NotImplementedError: images
         finally:
+            watch()
             eng.req_t0 = None
             eng.mets.observe("e2e_request_latency_seconds", time.time() - t_arr)
+
+    WATCH_S = 0.1  # the watcher's poll of a request's connection while it holds the engine
+
+    def watch(self, eng):
+        """While the request holds the engine, a thread asks alive() every WATCH_S; once the client is gone (or the server is cut
+        short) it calls stbl_cancel, so a long prefill stops at its next layer pass, within about a second, rather than run to
+        its end (the decode stops at its next forward without it). Returns stop(): the thread ends and the flag is cleared
+        (idempotent). A library without stbl_cancel: nothing."""
+        if getattr(eng, "cancel_fn", None) is None:
+            return lambda: None
+        done = threading.Event()
+
+        def run():
+            while not done.wait(self.WATCH_S):
+                if not self.alive():
+                    eng.cancel(True)
+                    return
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+
+        def stop():
+            done.set()
+            t.join()
+            if eng.cancelled:
+                eng.cancel(False)
+        return stop
 
     def error_out(self, path, code, msg):
         """An error: an HTTP error while the stream has not started; after, the error event of the endpoint's stream format, its
@@ -2866,7 +3041,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
     def alive(self):
-        """False once the client has closed its connection (checked between verify forwards: generation stops there)."""
+        """False once the client has closed its connection (checked between verify forwards: generation stops there), or once
+        the server is cut short (a second SIGINT / SIGTERM: Engine.cut)."""
+        if self.eng is not None and self.eng.cut:
+            return False
         if not self.dead:
             try:
                 r, _, _ = select.select([self.connection], [], [], 0)
@@ -3132,14 +3310,15 @@ def main(prepare=None):
     ap = argparse.ArgumentParser()
     mem = ap.add_mutually_exclusive_group()
     mem.add_argument("--reserve", type=reserve_arg, metavar="GIB", help="GiB of memory left to other programs beyond the engine's "
-                     "own headroom (default: --mode agent's, 15 GiB free in all)")
+                     "own headroom (default: --mode agent's, 15 GiB free in all; on macOS 0, since --mem-cap already bounds the engine)")
     mem.add_argument("--mode", choices=["turbo", "agent"], help="older form of --reserve: turbo = 0, agent = 11 less 4 KiB per position of ctx")
     ap.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0: all interfaces)")
     ap.add_argument("--port", type=int, default=8008)
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--prefill", choices=["exact", "fast"], help="how a prompt's dense layers are computed: exact, bit for "
                     "bit the decode path (the default); fast, tensor-core GEMMs, 1.3 times as fast on long prompts and not bit for bit "
-                    "(STBL_PF_FAST=2). Without it, STBL_PF_FAST in the environment decides")
+                    "(STBL_PF_FAST=2). Without it, STBL_PF_FAST in the environment decides. The CUDA engine's: the Mac engine has one prompt "
+                    "path, not bit for bit the decode path (docs/mac/engine.md \"Bits\") and ignores this")
     ap.add_argument("--headroom", type=float,
                     help="GiB of memory left free when sizing the expert cache, in place of the engine's own headroom (--reserve adds to it)")
     ap.add_argument("--cache-max-gib", type=float, help="upper bound of the expert cache")
@@ -3176,8 +3355,9 @@ def main(prepare=None):
     ap.add_argument("--prefill-chunk-s", type=float, default=0.0, metavar="S",
                     help="a streamed request's long prefill goes in pieces of about S seconds (sized by the prefill rate measured on the "
                          "pieces before), so a client that leaves stops it within about S seconds; the state is bit for bit the same as "
-                         "one call, and each piece adds a fixed part of a prefill pass (0, the default: one call, and a client that "
-                         "leaves stops the turn after its prefill; a request that does not stream: always one call)")
+                         "one call, and each piece adds a fixed part of a prefill pass (0, the default: one call; a request that does not stream: always one call). A library with stbl_cancel (the Mac engine) needs "
+                         "none of it: a client that leaves stops the one call at its next layer pass, within about a second, and the "
+                         "conversation goes back to its last checkpoint")
     ap.add_argument("--heartbeat-s", type=float, default=15.0,
                     help="a stream that has sent nothing for this long (waiting for the engine, prefilling) gets a comment line (0: none)")
     ap.add_argument("--message-checkpoints", action="store_true",
@@ -3189,7 +3369,19 @@ def main(prepare=None):
                     help="do not save each conversation's state where its prompt's history ends (a resent history whose last answer "
                          "comes back changed then starts over from the system prefix)")
     ap.add_argument("--state-dir", default=os.path.expanduser("~/.cache/stblarge"))
+    ap.add_argument("--kv-shared", metavar="HOST:PORT", default=os.environ.get("STBL_KV_SHARED") or None,
+                    help="also keep prefix snapshots in this Kvrocks / Redis, shared with other servers of the same model and engine "
+                         "build: looked up there when not on the local disk, new ones pushed in the background (default "
+                         "STBL_KV_SHARED, else off; kv_shared.py)")
+    ap.add_argument("--kv-shared-pass-file", default=kv_shared.DEFAULT_PASS, help="its password (first line; default %(default)s)")
+    ap.add_argument("--kv-namespace", help="the key namespace (default: the first served model name and a hash of the engine "
+                    "build, its switches and a sample of the weights)")
+    ap.add_argument("--kv-shared-deadline-s", type=float, default=3.0,
+                    help="a shared lookup longer than this is given up and the prefix prefilled (default 3)")
     ap.add_argument("--no-warm", action="store_true", help="do not read the expert cache manifest back at start")
+    ap.add_argument("--mem-cap", type=run.mem_cap_arg, metavar="GIB",
+                    help="macOS: the engine's whole memory footprint at most (default 90 GiB, STBL_MEM_CAP_GIB; the expert cache "
+                         "takes what is left under it)")
     backends.add_args(ap)
     ap.add_argument("--model", default=CKPT, help=f"official checkpoint directory (default: STBL_OFFICIAL or {CKPT})")
     ap.add_argument("--served-model-name", nargs="+", help="model ids in /v1/models, the names a request may give (default: the "
@@ -3239,14 +3431,22 @@ def main(prepare=None):
                  "out (one at a time, the others wait without bound)")
     a.prefill_chunk_streams_only = True  # the server: a stream's prefill only (the terminal chat: every one, its Engine's default)
     if prepare is None:
-        CKPT = use_model(a.model)
+        CKPT = use_model(a.model, a.lib)
     NAMES = a.served_model_name or [os.path.basename(os.path.expanduser(a.model).rstrip("/"))]
     MODEL = NAMES[0]
     if a.headroom is not None:
         os.environ["STBL_CACHE_HEADROOM_GIB"] = str(a.headroom)
     if a.cache_max_gib is not None:
         os.environ["STBL_CACHE_MAX_GIB"] = str(a.cache_max_gib)
-    reserve = apply_reserve(a.reserve, a.mode, a.ctx, "agent")
+    run.apply_mem_cap(a.mem_cap)
+    # the default: agent's 15 GiB left free in all; on macOS none beyond the engine's own headroom, since the engine's whole
+    # footprint is already capped there (--mem-cap, default 90 GiB of 128: the rest is left to macOS and the apps), and the
+    # agent reserve on top took 10.75 GiB (at ctx 65,536) from the expert cache: 62.4 against the bench's 75.5 GiB at the same
+    # cap (docs/mac/decode-small.md, docs/mac/ane.md "Serve's reserve"). The sessions' host memory is still kept out below.
+    reserve = apply_reserve(a.reserve, a.mode, a.ctx, "turbo" if run.MAC else "agent")
+    if run.MAC:  # the expert pool kept resident through idle time: after a second or more of idle GPU, a request's first
+        # forward otherwise waits 0.6-0.8 s for it (TTFT 1.94 -> 1.34 s, docs/mac/decode-small.md); no value changes
+        os.environ.setdefault("STBL_MAC_POOL_RESIDENT_MS", "100")
     if a.prefill:  # core/pf_fast.cu
         os.environ["STBL_PF_FAST"] = "2" if a.prefill == "fast" else "0"
     os.environ.setdefault("STBL_CACHE_RESERVE_GIB", str(a.session_budget_gib))  # the saved sessions live in host memory
@@ -3269,12 +3469,21 @@ def main(prepare=None):
     httpd.daemon_threads = True
     stop = threading.Event()
 
+    signals = [0]
+
     def on_signal(signum, frame):
+        signals[0] += 1
         if not stop.is_set():
             stop.set()
             if Handler.eng is not None:  # the request in progress finishes; the waiting ones get a 503 (closing)
                 Handler.eng.closing = True
             threading.Thread(target=stop_serving, args=(httpd,), daemon=True).start()
+        elif signals[0] == 2 and Handler.eng is not None:  # a second one: the request in progress is cut at its next forward
+            log("second signal: the request in progress is cut (a third one exits at once)")
+            Handler.eng.cut = True
+        elif signals[0] >= 3:
+            log("third signal: exit now")
+            os._exit(1)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
@@ -3309,6 +3518,8 @@ def main(prepare=None):
     with eng.exclusive(request=False):  # the request in progress finishes first
         n = eng.save_manifest()
         eng.save_prefixes()
+        if eng.kv is not None and not eng.kv.flush(10):
+            log(f"exit: {eng.kv.q.unfinished_tasks} prefix snapshot pushes to the shared Kvrocks not finished")
         log(f"exit: cache manifest {n} experts, {len(eng.prefixes)} prefix snapshots in {a.state_dir}")
         close_images(eng)
         eng.lib.stbl_close(eng.m)

@@ -287,7 +287,8 @@ check("doctor on macOS without one: exit 2, nothing checked", code == 2 and r ==
 need = {"name", "label", "system", "lib", "build", "device", "models", "probe", "doctor"}
 for b in backends.BACKENDS:
     check(f"row {b['name']}: every field", need <= set(b) and callable(b["probe"]) and callable(b["doctor"]), sorted(set(b)))
-    want = "libstbl.so" if b["name"] == "cuda" else f"libstbl-{b['name']}" + (".dylib" if b["system"] == "Darwin" else ".so")
+    # (CUDA's libstbl.so, and the Metal engine's libstbl.dylib, macOS's only one: their names from before this table)
+    want = ("libstbl" if b["name"] in ("cuda", "metal") else f"libstbl-{b['name']}") + (".dylib" if b["system"] == "Darwin" else ".so")
     check(f"row {b['name']}: its library is stbl/{want}", b["lib"] == want, b["lib"])
 order = ["cuda", "hip", "vulkan", "metal"]
 names = [b["name"] for b in backends.BACKENDS]

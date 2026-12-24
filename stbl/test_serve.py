@@ -245,6 +245,8 @@ class FakeLib:
         return len(self.last_rows)
 
     def stbl_logit_at(self, m, count, rows, toks, out):
+        if count == 0:  # serve's probe at load (a library that cannot returns -2): not a call that reads logits
+            return 0
         self.logit_at_calls += 1
         if not self.last_rows:
             return self._fail("stbl_logit_at: the last forward was not screened")
@@ -4967,7 +4969,11 @@ def check_queue(ckpt):
         import socketserver
         d = tempfile.mkdtemp(prefix="stbl-q-", dir="/tmp")
         path = os.path.join(d, "s")
-        srv = socketserver.UnixStreamServer(path, socketserver.BaseRequestHandler)
+        # Keep the negative control small even when Python defaults to SOMAXCONN.
+        class SmallQueueServer(socketserver.UnixStreamServer):
+            request_queue_size = 5
+
+        srv = SmallQueueServer(path, socketserver.BaseRequestHandler)
         if backlog:
             serve.listen_queue(srv)
         refused, socks = 0, []
@@ -4989,7 +4995,7 @@ def check_queue(ckpt):
         return refused
     r = connects(True)
     say("queue.listen_backlog", r == 0, f"{r} of 64 refused with serve's listen queue")
-    caught("queue.listen_default", connects(False) > 0, "socketserver's queue of 5 refuses some of 64")
+    caught("queue.listen_default", connects(False) > 0, "the control queue of 5 refuses some of 64")
 
 
 # ---- streams: start at once when they wait; every way a stream ends is its last event or an error in it (never cut short)
@@ -5871,6 +5877,10 @@ def main():
     ap.add_argument("ckpt", nargs="?", default=os.path.expanduser(os.environ.get("STBL_QWEN", os.path.join(HERE, "testdata", "Qwen3.8-Flash-Next"))))
     ap.add_argument("--only", help="comma-separated check groups (default: all)")
     a = ap.parse_args()
+    if not os.path.isfile(os.path.join(a.ckpt, "config.json")) or not os.path.isfile(os.path.join(a.ckpt, "chat_template.jinja")):
+        # (only the config and chat template are read: stbl/testdata/Qwen3.8-Flash-Next is in the tree; no weights, no GPU)
+        print(f"test_serve: skipped: no config.json and chat_template.jinja in {a.ckpt} (give a Qwen checkpoint directory, or STBL_QWEN)")
+        sys.exit(0)
     os.environ["STBL_OFFICIAL"] = a.ckpt
     groups = {"p1": check_p1, "p2": check_p2, "ckpt": check_ckpt, "p3": check_p3, "sample": check_sampling, "io": check_stream_io,
               "tools": check_tools, "defaults": check_defaults, "limits": check_limits, "stop": check_stop, "misc": check_misc, "p4": check_p4, "shift": check_shift,

@@ -18,6 +18,7 @@ import os
 import platform
 import re
 import socket
+import subprocess
 import sys
 
 import backends
@@ -135,6 +136,14 @@ class Host:
 
     def python(self):
         return sys.version_info[:3]
+
+    def sysctl(self, name):
+        """macOS: sysctl -n name's value as text, or None."""
+        try:
+            r = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=5)
+            return r.stdout.strip() if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
 
     def user(self):
         import getpass
@@ -283,6 +292,28 @@ class Doctor:
         if e:
             return self.add("FAIL", "engine library", f"{lib} does not load ({e})", f"{build} (on this machine)", "stbl/backends.py: check")
         self.add("ok", "engine library", lib)
+
+    # ---- macOS (the Metal engine, docs/mac/engine.md): the Metal row's doctor (stbl/backends.py), the machine and its memory
+    # under the engine's cap
+    def mac_machine(self):
+        sysname, rel, mach = self.h.system()
+        chip = self.h.sysctl("machdep.cpu.brand_string") or "?"
+        if mach != "arm64":
+            return self.add("FAIL", "machine", f"{chip} ({mach})", "a Mac with Apple silicon", "docs/mac/PLAN.md")
+        self.add("ok", "machine", f"{chip}, macOS {platform.mac_ver()[0] or rel}")
+
+    def mac_memory(self):
+        total = atoi(self.h.sysctl("hw.memsize") or "0")
+        wired = atoi(self.h.sysctl("iogpu.wired_limit_mb") or "0")  # 0: macOS's default limit of GPU memory
+        cap = float(self.h.env.get("STBL_MEM_CAP_GIB") or 90)  # = the engine's default cap
+        now = (f"{gib(total)}; the engine keeps its footprint under {cap:g} GiB (STBL_MEM_CAP_GIB, --mem-cap), the expert cache "
+               "taking what is left under it" + (f"; GPU wired limit {wired} MiB (iogpu.wired_limit_mb)" if wired else
+                                                  "; GPU wired limit: macOS's default"))
+        if total and cap * 2**30 > total - 8 * 2**30:
+            return self.add("warn", "memory", now + ": that leaves macOS under 8 GiB", "a lower --mem-cap (or STBL_MEM_CAP_GIB)",
+                            "stbl/mac/engine/api.mm cache_bytes")
+        self.add("ok", "memory", now)
+
 
     def memory(self):
         kv = {}
@@ -495,7 +526,8 @@ class Doctor:
                 drive = f"{os.major(d)}:{os.minor(d)}"
             except OSError:
                 pass
-        self.calibration(drive)
+        if self.h.system()[0] != "Darwin":  # (the Mac engine measures no read speed: no calib.json)
+            self.calibration(drive)
         return self.rows
 
 

@@ -542,7 +542,7 @@ class Prepare:
         import run
         a = self.a
         path, _ = resolve(a.model, a.revision, sub="serve")
-        path = run.use_model(path)
+        path = run.use_model(path, getattr(a, "lib", None))
         self.slow = ensure_copies(path, a.model, a.revision, "serve")
         import image_deps
         image_deps.ensure(path, say)  # the model's image libraries, the first time it runs (image_deps.py)
@@ -678,6 +678,8 @@ def chat(argv):
     ap.add_argument("--prefill-chunk-s", type=float, default=3.0, metavar="S",
                     help="a long prompt goes in pieces of about S seconds, so Ctrl+C stops it within about S seconds; the output is "
                     "the same as one call, and each piece adds a fixed part of a prefill pass (0: one call)")
+    ap.add_argument("--mem-cap", type=run.mem_cap_arg, metavar="GIB", help="macOS: the engine's whole memory footprint at most "
+                    "(default 90 GiB, STBL_MEM_CAP_GIB; the expert cache takes what is left under it)")
     backends.add_args(ap)
     ap.add_argument("--state-dir", default=os.path.expanduser("~/.cache/stblarge"))
     a = ap.parse_intermixed_args(argv)  # (the prompt's words may follow options: some 3.12 releases' parse_args refuse that)
@@ -690,7 +692,7 @@ def chat(argv):
     run.check_lib(a.lib, a.backend)  # before a download or a conversion
     path, repo = resolve(a.model, a.revision)
     import serve as srv
-    srv.CKPT = run.use_model(path)
+    srv.CKPT = run.use_model(path, a.lib)
     ensure_copies(srv.CKPT, a.model, a.revision, "run")
     import image_deps
     image_deps.ensure(srv.CKPT, say)  # the model's image libraries, the first time it runs (image_deps.py)
@@ -719,6 +721,7 @@ def chat(argv):
             sys.exit(1)
     srv.MODEL = repo or os.path.basename(srv.CKPT.rstrip("/"))  # a repo's snapshot directory is named by its revision
     run.apply_reserve(a.reserve, a.mode, a.ctx)
+    run.apply_mem_cap(a.mem_cap)
     has_images = bool(a.image or (prompt is not None and isinstance(a.content, list)))
     if prompt is None:  # the chat keeps its session between turns (2 GiB of host memory set aside); one prompt (-p) has no next turn
         os.environ.setdefault("STBL_CACHE_RESERVE_GIB", "2.5" if has_images else "2")

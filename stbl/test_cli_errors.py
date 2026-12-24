@@ -344,7 +344,9 @@ def main():
     # the engine library: not built, or built but not loading: said before any download, with what to do (a library path that
     # is not there, and a PATH with no nvcc in it, whatever this machine has built or installed)
     no_cuda = {"STUB_LIB": "", "PATH": os.path.join(TMP, "no-tools"), "CUDA_HOME": os.path.join(TMP, "no-cuda")}
-    nolib_says = [r"the engine library .*libstbl\.so is not built", r"make -C ", r"nothing was downloaded", r"nvcc is neither on PATH"]
+    # (macOS: the Metal engine's library, built by stbl/mac/Makefile, with no CUDA toolkit to look for)
+    nolib_says = [r"the engine library .*libstbl\.so is not built", r"make -C ", r"nothing was downloaded",
+                  r"make -C \S+/mac " if sys.platform == "darwin" else r"nvcc is neither on PATH"]
     case("lib: run REPO, no library", ["run", HY, "-p", "x", *nolib], stub="download", env={"STUB_HF_DIR": ds_dir, **no_cuda}, has=nolib_says,
          lacks=[r"fetching"])
     case("lib: serve REPO, no library", ["serve", HY, "--port", str(free_port()), *nolib], stub="download", env={"STUB_HF_DIR": ds_dir, **no_cuda},

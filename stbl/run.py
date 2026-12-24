@@ -1,4 +1,4 @@
-"""Greedy generation with the STBLarge engine (libstbl.so), saved for comparison with ref/run_ref.py (scripts/compare.py):
+"""Greedy generation with the STBLarge engine (libstbl.so; on macOS libstbl.dylib), saved for comparison with ref/run_ref.py (scripts/compare.py):
 OUT.npz holds prompt_ids, ids, logits [token][vocab], text and passes (JSON).
 
 usage: run.py OUT.npz --prompt TEXT [--system TEXT] [--tokens N] [--ctx N] [--experts N] [--spec] [--reserve GIB]
@@ -32,6 +32,9 @@ import model_registry  # noqa: E402
 import backends  # noqa: E402
 
 CKPT = model_registry.default_dir()
+# macOS: the Metal engine (stbl/mac, docs/mac/engine.md; its row in stbl/backends.py), DeepSeek-V4.1 only
+MAC = sys.platform == "darwin"
+MAC_MODELS = ("deepseek_v41",)  # the models the Mac engine runs (= the Metal row's models)
 # Memory left to other programs (--reserve GIB, default 0): the expert cache takes all the memory it can, less the engine's
 # own headroom (STBL_CACHE_HEADROOM_GIB, by default 4 GiB plus 4 KiB per position of ctx: kTurboBaseGiB, kHostPerPos in
 # core/engine_types.h) and less --reserve GiB more. Same output either way. --mode is the older form: turbo = --reserve 0;
@@ -39,9 +42,10 @@ CKPT = model_registry.default_dir()
 TURBO_BASE_GIB, HOST_PER_POS = 4.0, 4096  # = kTurboBaseGiB, kHostPerPos
 
 
-def use_model(path):
+def use_model(path, lib=None):
     """Points CKPT at the official checkpoint directory; exits with a hint when it is not there, or lacks a file besides the
-    weights that its model reads (model_registry.missing_files)."""
+    weights that its model reads (model_registry.missing_files), or, lib being the Mac engine's library (stbl/libstbl.dylib,
+    given as --lib: backends.pick refuses the others' models itself), when the Mac engine does not run its model."""
     global CKPT
     CKPT = os.path.expanduser(path)
     name = os.path.basename(os.path.abspath(CKPT))  # a model's own directory name names its repo
@@ -51,6 +55,9 @@ def use_model(path):
     if not os.path.isfile(os.path.join(CKPT, "config.json")) and not model_registry.ckpt_native.is_native(CKPT):
         sys.exit(f"stblarge: no model in {CKPT} (config.json missing): give the directory that holds it, or its Hugging Face repo "
                  f"id ({' or '.join(repos)}), which is downloaded if needed (README, \"Use it\")")
+    if MAC and lib is not None and os.path.basename(lib) == "libstbl.dylib" and model_registry.model_type(CKPT) not in MAC_MODELS:
+        sys.exit(f"stblarge: {CKPT} is a {model_registry.model_type(CKPT)} checkpoint; on macOS the engine (Metal) runs "
+                 f"{', '.join(MAC_MODELS)} only")
     miss = model_registry.missing_files(CKPT)
     if miss:  # the repo of the model its config.json names (of several checkpoints of that model, the one it is)
         t = model_registry.model_type(CKPT)
@@ -68,6 +75,24 @@ def check_lib(lib, backend=None):
     """Before a model is fetched, converted or loaded: the engine library is there and loads; else why, and what to do
     (SystemExit), in its backend's words (stbl/backends.py)."""
     backends.check(lib, backend)
+
+
+def mem_cap_arg(s):
+    """--mem-cap's type: GiB, a finite number > 0."""
+    try:
+        v = float(s)
+    except ValueError:
+        v = math.nan
+    if not (v > 0 and math.isfinite(v)):
+        raise argparse.ArgumentTypeError(f"{s!r} is not a number of GiB > 0")
+    return v
+
+
+def apply_mem_cap(gib):
+    """--mem-cap GIB (before stbl_open): STBL_MEM_CAP_GIB, the Mac engine's whole footprint (resident weights, caches, expert
+    cache and its own headroom; default 90 GiB: docs/mac/engine.md, "Memory"). None: as it is. The CUDA engine does not read it."""
+    if gib is not None:
+        os.environ["STBL_MEM_CAP_GIB"] = repr(gib)
 
 
 def raise_memlock():
@@ -298,10 +323,13 @@ def main():
     mem.add_argument("--reserve", type=reserve_arg, metavar="GIB",
                      help="GiB of memory left to other programs beyond the engine's own headroom (default 0: the largest expert cache)")
     mem.add_argument("--mode", choices=["turbo", "agent"], help="older form of --reserve: turbo = 0, agent = 11 less 4 KiB per position of ctx")
+    ap.add_argument("--mem-cap", type=mem_cap_arg, metavar="GIB", help="macOS: the engine's whole memory footprint at most (default "
+                    "90 GiB; STBL_MEM_CAP_GIB)")
     ap.add_argument("--model", default=CKPT, help=f"official checkpoint directory (default: STBL_OFFICIAL or {CKPT})")
     a = ap.parse_args()
     use_model(a.model)
     apply_reserve(a.reserve, a.mode, a.ctx)
+    apply_mem_cap(a.mem_cap)
     auto = a.conf == "auto"
     a.conf = 0.0 if auto else float(a.conf)
     if a.spec:

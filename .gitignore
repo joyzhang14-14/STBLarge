@@ -8,6 +8,9 @@ __pycache__/
 /stbl/f12conv
 /stbl/ent_decode.o
 /stbl/img_resize.o
+/metal/build/
+# results of Phase 0 runs: one new file per run, kept across `make clean`
+/metal/runs/
 
 # development tools kept on the devtools branch, not published with main
 /sim/
@@ -21,4 +24,9 @@ __pycache__/
 !/scripts/prompts_train.json
 !/scripts/f12/
 !/scripts/cluster/
+!/scripts/mac-setup.sh
 /scripts/cluster/expertd
+/stbl/libstbl.dylib
+/stbl/libstbl_ane.dylib
+/stbl/stbl_ane_helper
+__pycache__/
