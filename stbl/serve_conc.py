@@ -831,6 +831,8 @@ def conc_engine(srv):
                     if sess.state is None and not at_checkpoint:
                         sess.state = self.on_slot(j, self.save_state)
                     self.slot_sess[j], sess.slot = None, None
+                elif at_checkpoint:  # its sequence in slot k goes, also when the checkpoint is not loaded
+                    sess.slot = None
                 if isinstance(at_checkpoint, tuple):  # a message checkpoint (tokens, state)
                     self.load_state(at_checkpoint[1])
                     sess.state, sess.hist, sess.pending = None, array("i", at_checkpoint[0]), []
@@ -842,8 +844,9 @@ def conc_engine(srv):
                 elif sess.state is not None:
                     self.load_state(sess.state)
                     sess.state = None
-                else:
+                else:  # no state of it anywhere (a new one, or an earlier switch failed): nor any tokens to go on from
                     self.lib.stbl_reset(self.m)
+                    sess.hist, sess.pending = array("i"), []
                 self.slot_sess[k], sess.slot = sess, k
                 self.trim()
 

@@ -1209,6 +1209,27 @@ def slots_conc(ckpt, eng, port):
     return res
 
 
+def check_switch_fails(ckpt):
+    """test_serve.py's switch_fails with --parallel 2: a checkpoint that is not loaded."""
+    import types
+
+    import serve
+    import serve_conc
+
+    def make(line=None):
+        eng = make_conc(ckpt, 2)
+        if line:
+            eng.switch_to = types.MethodType(ts.without_line(type(eng).switch_to, line, {**vars(serve_conc), "srv": serve}), eng)
+        return eng
+    r = ts.switch_fails(ckpt, make, "load")
+    say("switch_fails.load", r[0] == 500 and r[2] and r[4] == r[5], r)
+    for line, name in (('            sess.hist, sess.pending = array("i"), []\n', "the tokens kept without their state"),
+                       ("        elif at_checkpoint:  # its sequence in slot k goes, also when the checkpoint is not loaded\n            sess.slot = None\n",
+                        "a conversation whose checkpoint is not loaded still in its slot")):
+        r = ts.switch_fails(ckpt, lambda: make(line), "load")
+        caught(f"conc.mutant: {name}", r[0] == 500 and not r[2] and r[4] < r[5], r)
+
+
 def responses_chains(ckpt, port):
     """Three /v1/responses conversations at once, each two requests (the second with the first's previous_response_id): the second
     answers equal to the same chain alone."""
@@ -1488,6 +1509,8 @@ def main():
         check_race(a.ckpt)
     if a.only in ("", "nodraft"):
         check_nodraft(a.ckpt)
+    if a.only in ("", "switch_fails"):
+        check_switch_fails(a.ckpt)
     if a.only in ("", "features"):
         check_features(a.ckpt, mutants=a.only == "features" or not a.only)
     if a.only in ("", "mutants"):

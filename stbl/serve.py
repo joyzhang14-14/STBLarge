@@ -1191,8 +1191,9 @@ class Engine:
                 self.lib.stbl_reset(self.m)
                 sess.hist, sess.pending, sess.imgs = array("i"), [], []
             buf = None
-        else:
+        else:  # no state of it anywhere (a new one, or an earlier switch failed): nor any tokens to go on from
             self.lib.stbl_reset(self.m)
+            sess.hist, sess.pending, sess.imgs = array("i"), [], []
         if spill:
             spill.forget(sess)  # the copy it did not go on from
         if sess.imgs and self.vis is None:  # a conversation restored from its files (session_files.py) before any image request

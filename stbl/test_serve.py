@@ -6166,6 +6166,82 @@ def check_spill_switch(ckpt):
     caught("switch.restart_running", os.path.exists(os.path.join(root, str(os.getppid()), "1.state")), "a running process's files stay")
 
 
+def without_line(switch_to, line, names, instead=""):
+    """Counter-example: switch_to (a function) without the last `line` of its source; names: what the source refers to."""
+    import inspect
+    import textwrap
+    head, found, tail = textwrap.dedent(inspect.getsource(switch_to)).rpartition("\n" + line)
+    assert found
+    exec(head + "\n" + instead + tail, names)
+    return names["switch_to"]
+
+
+def switch_fails(ckpt, make, fails, again=False):
+    """Requests without conversation ids. a's turn (fails "save": then b's, a and its checkpoint on disk), then one that goes back to
+    a's checkpoint and gets an error of the engine's: b's state not saved, or a's checkpoint not loaded; again: the same request once
+    more. Then the prompt that goes on from a's last token, whose state is gone. (the error's code, the repeated request's ids and the
+    last one's equal to those of the whole prompt fed to a new engine, how that one went on, its tokens fed here and there)"""
+    import serve
+    import session_files
+    user = lambda t: {"role": "user", "content": t}  # noqa: E731
+    opts = {"max_tokens": 24, "thinking_mode": "thinking", "tools": TOOLS, "stbl_ids": True}
+    call = "hmm\n</think>\n\n<tool_call>\n<function=get_weather>\n<parameter=city>\nIrvine\n</parameter>\n</function>\n</tool_call>"
+    e = make()
+    if fails == "save":
+        e.store.budget = 64
+        e.store.spill = session_files.Spill(os.path.join(tempfile.mkdtemp(prefix="stbl-test-fails-"), "sessions"), 1 << 20)
+    keep, h = serve.Handler.eng, Http(e)
+    try:
+        def ask(msgs, **kw):
+            c, r = h.post("/v1/chat/completions", {"messages": msgs, **opts, **kw})
+            ids, st = chat(make_engine(ckpt, prefix_min=10**6), {"messages": msgs, **opts})
+            return c, r, c == 200 and r["stbl"]["ids"] == ids, st["prefill_tokens"]
+        a = [SYS, user("the weather? " * 20)]
+        script(e, call)
+        m = ask(a, max_tokens=200)[1]["choices"][0]["message"]
+        script(e, None)
+        if fails == "save":
+            ask([SYS, user("something else")])
+        name = f"{fails}_state"
+        real = getattr(e, name)
+
+        def once(*args):
+            setattr(e, name, real)
+            if fails == "load":  # (what the engine held is overwritten by then)
+                e.lib.stbl_reset(e.m)
+            raise RuntimeError(f"stbl: {name} failed")
+        setattr(e, name, once)
+        back = a + [{"role": "assistant", "content": "An answer."}, user("and then?")]
+        code = ask(back)[0]
+        same = not again or ask(back)[2]
+        _, r, last, whole = ask(a + [m, {"role": "tool", "tool_call_id": m["tool_calls"][0]["id"], "content": "20 C"}])
+        return code, same, last, r["stbl"]["how"], r["stbl"]["prefill_tokens"], whole
+    finally:
+        serve.Handler.eng = keep
+        h.close()
+
+
+def check_switch_fails(ckpt):
+    from unittest import mock
+
+    import serve
+    kept = without_line(serve.Engine.switch_to, '        sess.hist, sess.pending, sess.imgs = array("i"), [], []\n', dict(vars(serve)))
+    # (the checkpoint's tokens: read back from disk, from memory)
+    at = {"save": '                sess.hist, sess.pending, sess.imgs = array("i", sess.ckpt_ids), [], list(sess.ckpt_imgs)\n',
+          "load": '        sess.state, sess.hist, sess.pending = None, array("i", sess.ckpt_ids), []\n'}
+    for fails in ("save", "load"):
+        r = switch_fails(ckpt, lambda: make_engine(ckpt, prefix_min=10**6), fails)
+        say(f"switch_fails.{fails}", r[0] == 500 and r[2] and r[4] == r[5], r)
+        with mock.patch.object(serve.Engine, "switch_to", kept):
+            r = switch_fails(ckpt, lambda: make_engine(ckpt, prefix_min=10**6), fails)
+        caught(f"switch_fails.{fails}_tokens_kept", r[0] == 500 and not r[2] and r[4] < r[5], r)
+        r = switch_fails(ckpt, lambda: make_engine(ckpt, prefix_min=10**6), fails, True)
+        say(f"switch_fails.{fails}_sent_again", r[0] == 500 and r[1] and r[2], r)
+        with mock.patch.object(serve.Engine, "switch_to", without_line(serve.Engine.switch_to, at[fails], dict(vars(serve)), " " * 16 + "pass\n" if fails == "save" else "")):
+            r = switch_fails(ckpt, lambda: make_engine(ckpt, prefix_min=10**6), fails, True)
+        caught(f"switch_fails.{fails}_sent_again_other_tokens", not r[1], r)
+
+
 def flip_token_byte(path):
     """One byte of a saved stand-in state changed, in the middle of its token ids (its header and length unchanged)."""
     b = bytearray(open(path, "rb").read())
@@ -6298,6 +6374,7 @@ def main():
               "mid_system": check_mid_system,
               "queue": check_queue, "stream_end": check_stream_end, "native_ids": check_native_ids,
               "prefix_disk": check_prefix_disk, "prefix_fp": check_prefix_fp, "prune": check_prune, "spill": check_spill, "spill_switch": check_spill_switch,
+              "switch_fails": check_switch_fails,
               "prefill_mode": check_prefill_mode,
               "sums": check_checksums}
     with contextlib.redirect_stderr(open(os.devnull, "w")):  # serve's log lines
