@@ -85,6 +85,11 @@ struct DraftRouteParams {
     uint top_k;    // at most 8
 };
 
+// The host rejects nonfinite logits after this batch. Until then every rank needs exactly one writer.
+inline float draft_logit(ushort bits) {
+    return as_type<float>((bits & 0x7f80u) == 0x7f80u ? 0xff7fffffu : uint(bits) << 16u);
+}
+
 // The experts of the top_k largest router logits in rank order, the lower id first among equal ones, and the
 // softmax over those logits alone: the weights that select_routes gives, up to the rounding.
 kernel void qw_draft_routes(device const ushort *logits [[buffer(0)]],
@@ -93,10 +98,10 @@ kernel void qw_draft_routes(device const ushort *logits [[buffer(0)]],
                             constant DraftRouteParams &p [[buffer(3)]],
                             uint i [[thread_index_in_threadgroup]]) {
     threadgroup float top[8];
-    const float mine = as_type<float>(uint(logits[i]) << 16u);
+    const float mine = draft_logit(logits[i]);
     uint rank = 0u;
     for (uint j = 0u; j < p.experts; ++j) {
-        const float other = as_type<float>(uint(logits[j]) << 16u);
+        const float other = draft_logit(logits[j]);
         rank += uint(other > mine || (other == mine && j < i));
     }
     if (rank < p.top_k) {
@@ -138,7 +143,7 @@ kernel void qw_draft_experts(device const uchar *w [[buffer(0)]],
     if (rank >= p.top_k) {
         return;
     }
-    // No id may lead out of the buffer. Router logits that are NaN can leave one unwritten.
+    // No id may lead out of the buffer.
     const ulong expert = min(ids[rank], p.experts - 1u);
     draft_rows(w + expert * p.stride + p.first + row * (p.k / 2u + p.k / 16u), x + rank * p.x_step / 4u,
                y + rank * p.y_step + row, p.k, lane);

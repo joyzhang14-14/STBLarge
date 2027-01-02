@@ -257,6 +257,15 @@ void check_routes(const Dispatcher &d) {
             for (uint32_t t = 0; t < top_k; ++t)
                 require(a[t].first == b[t].first && std::fabs(a[t].second - b[t].second) <= 1e-6f * b[t].second + 1e-30f, "other routes or weights");
         }
+        // The host will reject the original logits. The rest of this batch still consumes every rank.
+        for (uint16_t bad : {0x7fc0, 0xff81, 0x7f80, 0xff80}) for (bool all : {false, true}) {
+            Words logits(experts, all ? bad : 0);
+            logits.front() = bad;
+            const auto input = shared(d, logits);
+            run(d, [&](CommandBatch &b, ComputeError &e) { return draft.encode_routes(d, b, {&input, 0}, e); }, "nonfinite routes");
+            for (uint32_t t = 0; t < top_k; ++t)
+                require(got.ids[t] == t + !all && got.weights[t] == 1.0f / top_k, "undefined route for a nonfinite logit");
+        }
     }
     std::cout << "PASS routes of a draft against the host selection\n";
 }
