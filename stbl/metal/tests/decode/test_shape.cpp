@@ -226,6 +226,59 @@ static void test_cache_budget() {
     assert(!b.limit(cc, UINT64_MAX, error) && !b.remaining(UINT64_MAX));
 }
 
+static void test_budgeted_guesses() {
+    using namespace stbl::metal;
+    cache::CacheConfig cc;
+    cc.capacity = 4096;
+    cc.slot_bytes = 4374528;
+    cc.top_k = 64;
+    cc.prefetch_after_prompt = true;
+    cc.prefetch_round = 6;
+    cc.guess_readers = 4;
+    const auto slot = cc.slot_cost();
+    const uint64_t fixed = 1234567, scratch = 98304;
+    std::string error;
+    for (bool implicit : {false, true}) for (uint32_t slots : {127u, 128u, 133u, 134u, 512u, 1023u, 1024u}) {
+        auto pool = cc;
+        cache::CacheBudget room;
+        room.available = fixed + scratch + 1200 * slot;
+        room.cache_max = slots * slot;
+        auto p = engine::kv_plan("resident", "", 8192);
+        engine::plan_cache(p, 8192, pool, UINT64_MAX, room, 8, implicit,
+                           [&](uint32_t) { return fixed + (pool.prefetch_after_prompt ? scratch : 0); });
+        const bool on = !implicit || slots >= 1024;
+        assert(pool.prefetch_after_prompt == on && pool.guess_readers == (on ? 4u : 0u));
+        assert(pool.minimum_slots() == (on ? 134u : 128u));
+        assert(room.pending == fixed + (on ? scratch : 0));
+        assert(room.limit(pool, UINT64_MAX, error) == (slots >= pool.minimum_slots()));
+    }
+    // With six extra slots required only 16K fits. When the guesses go, 32K fits exactly.
+    cache::CacheBudget room;
+    auto pool = cc;
+    auto p = engine::kv_plan("auto", "", 65536);
+    room.available = fixed + 200 * slot;
+    engine::plan_cache(p, 65536, pool, UINT64_MAX, room, 8, true, [&](uint32_t hot) {
+        return fixed + (pool.prefetch_after_prompt ? scratch : 0) + (hot == 16384 ? 60 : hot == 32768 ? 72 : 100) * slot;
+    });
+    assert(p.hot == 32768 && p.resident_slots == 100 && !pool.prefetch_round);
+    assert(room.limit(pool, UINT64_MAX, error) && pool.capacity == 128);
+    // A disk fallback has to reprice the resident decoder too, down to the last byte.
+    for (const uint64_t shortfall : {0u, 1u}) {
+        pool = cc;
+        p = engine::kv_plan("auto", "", 65536);
+        room.available = fixed + 1128 * slot - shortfall;
+        const auto price = [&](uint32_t hot) {
+            return fixed + (pool.prefetch_after_prompt ? scratch : 0) + (hot ? 0 : 1000 * slot);
+        };
+        engine::plan_cache(p, 65536, pool, UINT64_MAX, room, 8, true, price);
+        assert(p.hot && pool.prefetch_round == 6);
+        p.hot = 0;
+        engine::plan_cache(p, 65536, pool, UINT64_MAX, room, 8, true, price);
+        assert(!pool.prefetch_round && p.resident_slots == 128 - shortfall);
+        assert(room.limit(pool, UINT64_MAX, error) == !shortfall);
+    }
+}
+
 static void test_bf16_metadata() {
     const DecodeTensor t{"projection", WeightKind::kExpert, {2, 8, 512}};
     stbl::metal::weights::SourceTensorInfo a;
@@ -299,6 +352,7 @@ int main(int argc, char **argv) {
     test_capacity();
     test_kv_policy();
     test_cache_budget();
+    test_budgeted_guesses();
     test_retry_setting();
     CkptMeta g;
     std::string why;

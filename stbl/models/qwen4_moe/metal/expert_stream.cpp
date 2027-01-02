@@ -86,7 +86,7 @@ bool StoreSlotCatalog::load(const weights::WeightStore &store, const RoutedShape
     std::map<weights::FileId, uint32_t> file_index;
     weights::FileId exception_file = weights::kInvalidFileId;
     uint64_t exception_bytes = 0, side_bytes = 0;
-    const auto align16 = [](uint64_t n) { return (n + 15ull) & ~15ull; };
+    const auto align16 = [](uint64_t n) -> uint64_t { return (n + 15ull) & ~15ull; };
     for (uint32_t layer = 0; layer < layers + mtp_layers; ++layer) {
         const auto group = layer < layers ? weights::ExpertGroup::kMain : weights::ExpertGroup::kMtp;
         const uint32_t local = layer < layers ? layer : layer - layers;
@@ -305,7 +305,12 @@ bool ExpertStream::open(const Dispatcher &dispatcher,
         exception_total = 0;
         if (!s->catalog_.checksum_exceptions(store, error)) return false;
     }
-    if (plan) plan(cc, exception_total);
+    if (plan) {
+        plan(cc, exception_total);
+        s->config_.prefetch_round = cc.prefetch_round;
+        s->config_.prefetch_after_prompt = cc.prefetch_after_prompt;
+        s->config_.guess_readers = cc.guess_readers;
+    }
     if (budget) {
         if (!checked_add_u64(budget->pending, exception_total, budget->pending))
             return refuse(error, "the pending memory budget overflows uint64");

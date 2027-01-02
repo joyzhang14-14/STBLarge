@@ -96,7 +96,7 @@ using stbl::metal::engine::VerifyPrice;
 enum Timing { kNorm = 0, kNgram = 1, kAttention = 2, kRouter = 3, kExpertRead = 4, kCompute = 5, kShared = 6, kHead = 7, kPerPosition = 8, kTimings = 9 };
 
 // Decode reads up to six likely experts of the next layer ahead, by default only with room for many more.
-constexpr uint32_t kDecodeGuesses = 6, kGuessSlots = 1024;
+constexpr uint32_t kDecodeGuesses = 6;
 // With the gate at most this many run at once, and an expert is worth a read from this chance on.
 constexpr uint32_t kGuessReaders = 4;
 constexpr double kGatedLeast = 0.1;
@@ -378,8 +378,9 @@ void open_model(stbl_model *m, const char *path, int ctx, int expert_slots, bool
     const auto draft_slots = static_cast<uint32_t>((draft_memory + kQwen4SlotBytes - 1) / kQwen4SlotBytes);
     stream_config.capacity = expert_capacity(m->disp->device_caps(), ctx, expert_slots, all, draft_slots);
     // The guesses need a drive that reads several slots during one layer, and a cache they do not crowd.
-    const bool guess = draft_option("STBL_METAL_PREFETCH_DECODE", stream_weights && stream_config.capacity >= kGuessSlots) &&
-                       !prefetch_on_fill && stream_config.capacity < all;
+    const int prefetch = draft_option("STBL_METAL_PREFETCH_DECODE", -1);
+    const bool by_default = stream_weights && stream_config.capacity >= stbl::metal::engine::kGuessSlots;
+    const bool guess = (prefetch < 0 ? by_default : prefetch != 0) && !prefetch_on_fill && stream_config.capacity < all;
     const bool gate = draft_option("STBL_METAL_GUESS_GATE", stream_weights) && guess;
     config.decode_guesses = guess ? kDecodeGuesses : 0;
     if (gate) config.guess_least = kGatedLeast;
@@ -403,11 +404,10 @@ void open_model(stbl_model *m, const char *path, int ctx, int expert_slots, bool
             throw std::runtime_error("the decoder memory budget: " + why);
         return bytes;
     };
-    if (limited || automatic) {
+    if (automatic && !limited) {
         resident = estimate(0);
         selected = config.tiered_kv() ? estimate(plan.hot) : resident;
-        // The budgeted path must still try 16K if neither resident nor 32K can keep the minimum pool.
-        if (!limited) plan.prefer_resident_if_cheaper(resident, selected);
+        plan.prefer_resident_if_cheaper(resident, selected);
         if (!plan.hot) selected = resident;
     }
     if (!automatic) {
@@ -422,29 +422,33 @@ void open_model(stbl_model *m, const char *path, int ctx, int expert_slots, bool
         m->budget.pending = m->prefill_limit;
         m->budget.available = available_memory(fixture);
     }
-    const auto plan_buffers = [&](const stbl::metal::cache::CacheConfig &cc, uint64_t exceptions) {
+    const auto plan_buffers = [&](stbl::metal::cache::CacheConfig &cc, uint64_t exceptions) {
         auto &b = m->budget;
         const uint64_t buffer_limit = m->disp->device_caps().max_buffer_length_bytes;
+        const uint64_t prefill = b.pending;
         const auto pending = [&](uint64_t bytes) {
-            if (!checked_add_u64(bytes, b.pending, bytes) || !checked_add_u64(bytes, exceptions, bytes))
+            if (!checked_add_u64(bytes, prefill, bytes) || !checked_add_u64(bytes, exceptions, bytes))
                 throw std::runtime_error("the decoder memory budget overflows uint64");
             return bytes;
         };
-        if (limited) {
-            stbl::metal::engine::choose_kv_window(plan, ctx, cc, buffer_limit, b, pending(resident), pending(selected),
-                                                 s.top_k, [&](uint32_t hot) { return pending(estimate(hot)); });
+        const auto size_cache = [&] {
+            stbl::metal::engine::plan_cache(plan, ctx, cc, buffer_limit, b, s.top_k, prefetch < 0, [&](uint32_t hot) {
+                config.decode_guesses = cc.prefetch_after_prompt ? cc.prefetch_round : 0;
+                return pending(estimate(hot));
+            });
             // ExpertStream charges its exception list immediately after this callback.
             b.pending -= exceptions;
-        }
+        };
+        if (limited) size_cache();
         if (automatic && plan.hot) {
             try {
                 config.kv = kv_settings(plan.hot);
                 check_kv_disk(s, config, drafts);
             } catch (const std::runtime_error &e) {
                 if (limited) {
+                    plan.hot = 0;
+                    size_cache();
                     if (plan.resident_slots < cc.minimum_slots()) throw;
-                    plan.selected_pending = plan.resident_pending;
-                    b.pending = plan.resident_pending - exceptions;
                 } else {
                     // A fixed slot request cannot be shrunk to make the fallback fit.
                     stbl::metal::cache::CacheBudget room;

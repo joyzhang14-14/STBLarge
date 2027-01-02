@@ -115,4 +115,27 @@ inline void choose_kv_window(KvPlan &plan, uint32_t context, const cache::CacheC
     budget.pending = plan.selected_pending = selected;
 }
 
+constexpr uint32_t kGuessSlots = 1024;
+
+// Price the decoder with the prefetch mode the cache will use. A limit can take the pool below
+// the device default's threshold. Without guesses both the minimum pool and the scratch shrink,
+// so the original window can fit even if the first pass chose a smaller one.
+template<class Price>
+inline void plan_cache(KvPlan &plan, uint32_t context, cache::CacheConfig &cache, uint64_t buffer_limit,
+                       cache::CacheBudget &budget, uint32_t route, bool implicit, Price price) {
+    const auto initial = plan;
+    const auto choose = [&] {
+        const auto resident = price(0);
+        const auto selected = initial.hot && initial.hot < context ? price(initial.hot) : resident;
+        choose_kv_window(plan, context, cache, buffer_limit, budget, resident, selected, route, price);
+    };
+    choose();
+    if (implicit && cache.prefetch_after_prompt && budget.slots_that_fit(cache, buffer_limit) < kGuessSlots) {
+        cache.prefetch_round = cache.guess_readers = 0;
+        cache.prefetch_after_prompt = false;
+        plan = initial;
+        choose();
+    }
+}
+
 }  // namespace stbl::metal::engine
