@@ -925,11 +925,15 @@ bool Qwen4Decoder::project_head(CommandBatch &batch, ComputeError &err) const {
 }
 
 bool Qwen4Decoder::drain_early() {
-    if (!early_.in_flight()) return true;
-    GemvTiming timing;
-    ComputeError ignored;
-    disp_.wait(early_, timing, ignored);
-    return !early_.in_flight();
+    if (early_.in_flight()) {
+        GemvTiming timing;
+        ComputeError ignored;
+        disp_.wait(early_, timing, ignored);
+        if (early_.in_flight()) return false;
+    }
+    // A failure before commit can leave an open encoder holding the leased slots.
+    early_ = {};
+    return true;
 }
 
 void Qwen4Decoder::end_sequence(bool uncertain) {

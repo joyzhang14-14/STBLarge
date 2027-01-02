@@ -19,6 +19,7 @@ namespace stbl::models::qwen4_moe::metal {
 struct DecoderFaultTest {
     static bool in_flight(const Qwen4Decoder &d) { return d.early_.in_flight(); }
     static bool in_flight(const MtpDecoder &m) { return m.layer_.early_.in_flight(); }
+    static bool left_early(const Qwen4Decoder &d) { return d.early_.dispatches() != 0; }
     static const EarlyExperts &early(const MtpDecoder &m) { return m.layer_.early_total_; }
     static const RouteSelection &routes(const MtpDecoder &m) { return m.layer_.routes_[0]; }
 };
@@ -239,6 +240,7 @@ void check_failures(Device &device, const Case &c, bool allocations) {
             what = e.what();
         }
         r->d->set_commit_hook({}), r->d->set_wait_fault({}), r->d->set_device_fault({});
+        require(!DecoderFaultTest::left_early(*r->d), "failure left an early batch encoded: " + reason);
         require(!ok && what.find(reason) != std::string::npos, "expected \"" + reason + "\", got \"" + (ok ? "success" : what) + "\"");
         r->idle(quarantined);
         r->faults.disarm();
@@ -271,6 +273,7 @@ void check_failures(Device &device, const Case &c, bool allocations) {
             if (ok && !hit) break;
             require(!ok, "a forward survived a failed allocation");
             ++failures;
+            require(!DecoderFaultTest::left_early(*r->d), "allocation failure left an early batch encoded");
             try {
                 r->d->restart();
                 r->idle();
