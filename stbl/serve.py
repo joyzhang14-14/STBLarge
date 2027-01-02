@@ -1,6 +1,7 @@
 """STBLarge persistent server: the model and its expert cache stay loaded across requests.
 
 usage: serve.py [--reserve GIB] [--port 8008] [--ctx 65536] [--headroom GIB] [--cache-max-gib GIB]
+                [--kv-policy resident|tiered|auto]
                 [--session-budget-gib 2] [--state-dir DIR] [--no-warm] [--lib SO] [--backend NAME] [--model DIR]
                 [--host 127.0.0.1] [--served-model-name NAME] [--api-key KEY] [--parallel N] [--max-queue N]
 
@@ -52,6 +53,8 @@ with a line (--keep-old-prefixes: kept), and so is a snapshot of this build that
 --reserve GIB (run.py): memory left to other programs beyond the engine's own headroom; by default what leaves 15 GiB free in
 all (11 GiB less 4 KiB per position of ctx: 10.75 at ctx 65536); --reserve 0 gives the expert cache all it can.
 --headroom replaces the engine's own headroom (--reserve adds to it); --cache-max-gib bounds the cache.
+Metal keeps its default slot count unless a cache limit or long-context automatic KV sizing is requested.
+Above 32K, --kv-policy auto on its own uses the engine's headroom plus the session budget.
 On exit (SIGTERM / SIGINT) the server writes the expert cache manifest (the cached experts, most used first) to --state-dir;
 on start it reads them back into free cache slots between requests.
 
@@ -293,11 +296,12 @@ class Sessions:
     `budget` bytes of saved states (and at most max_prefixes snapshots). Plain data: it does no locking and calls no engine
     function; the Engine uses it inside Engine.exclusive()."""
 
-    def __init__(self, budget, max_prefixes, spill=None):
+    def __init__(self, budget, max_prefixes, spill=None, tiered_kv=False):
         self.items = OrderedDict()     # id -> Session
         self.prefixes = OrderedDict()  # key -> saved state of a system prompt prefix
         self.budget, self.max_prefixes = budget, max_prefixes
         self.spill = spill             # session_files.Spill (--session-disk-gib), or None: past the budget a session is dropped
+        self.tiered_kv = tiered_kv
 
     def get(self, sid):
         return self.items.get(sid)
@@ -342,6 +346,32 @@ class Sessions:
                 + sum(b.nbytes for s in self.items.values() if (b := s.ckpt) is not None) + sum(p.nbytes for p in self.prefixes.values())
                 + sum(mk[1].nbytes for s in self.items.values() for mk in s.marks))
 
+    def disk_room(self, need, keep, state, writing):
+        """Discard checkpoints first, then LRU sessions for a full state. Never evict the switch destination."""
+        dropped = 0
+        if self.tiered_kv and self.spill.used + need > self.spill.budget:
+            # A snapshot that cannot fit even after eviction must not flush the rest of the cache.
+            reclaim = sum(s.ckpt_disk[1] for s in self.items.values() if s is not keep and s.ckpt_disk)
+            if state:
+                reclaim += sum(s.disk[1] for s in self.items.values() if s is not keep and s.disk)
+            if self.spill.used + need > self.spill.budget + reclaim:
+                return 0
+        while self.spill.used + need > self.spill.budget:
+            far = next((s for s in self.items.values() if s.ckpt_disk and s is not keep), None)
+            if far is not None:
+                self.spill.forget(far, ("ckpt_disk",))
+                if self.tiered_kv and far is not writing and not far.turns and not far.saved():
+                    # lose() can leave just a checkpoint under the original conversation id.
+                    self.pop(far.sid)
+                    dropped += 1
+                continue
+            far = next((s for s in self.items.values() if s.disk and s is not keep), None) if state else None
+            if far is None:
+                break
+            self.pop(far.sid)
+            dropped += 1
+        return dropped
+
     def to_disk(self, old, keep, room):
         """old's checkpoint, then its state, from memory to disk, each let go before the next (one that cannot be kept there: the
         checkpoint is lost, with the state the session). Past the disk budget the other checkpoints go first, then, for a state, the
@@ -353,18 +383,18 @@ class Sessions:
                 continue
             self.spill.forget(old, (at,))  # (never two files of one)
             need = getattr(old, k).nbytes + (0 if k == "state" else room if old.state is None else old.state.nbytes)
-            while self.spill.used + need > self.spill.budget:
-                far = next((s for s in self.items.values() if s.ckpt_disk and s is not keep), None)
-                if far is not None:
-                    self.spill.forget(far, ("ckpt_disk",))
-                    continue
-                far = next((s for s in self.items.values() if s.disk and s is not keep), None) if k == "state" else None
-                if far is None:
-                    break
-                self.pop(far.sid)
-                dropped += 1
+            dropped += self.disk_room(need, keep, k == "state", old)
             if self.spill.used + need <= self.spill.budget:
-                setattr(old, at, self.spill.put(getattr(old, k)))
+                if self.tiered_kv:
+                    try:
+                        image = getattr(old, k)
+                        setattr(old, at, self.spill.put_mapped(image.nbytes, lambda buf, image=image: buf.write(image)))
+                    except (OSError, MemoryError, OverflowError, ValueError) as e:
+                        log(f"{old.sid}: {k} not saved to disk ({e}), will prefill from history")
+                else:
+                    setattr(old, at, self.spill.put(getattr(old, k)))
+            elif self.tiered_kv:
+                log(f"{old.sid}: {k} does not fit --session-disk-gib, will prefill from history")
             setattr(old, k, None)
             if k == "state" and not old.disk:
                 self.pop(old.sid)
@@ -1038,6 +1068,7 @@ class Engine:
     mem_left = staticmethod(mem_left)
 
     def __init__(self, a):
+        slots = backends.metal_expert_slots(a)
         self.E, self.tok = model_registry.Format(CKPT), Tok(CKPT)  # the model's chat format
         self.ids_lock = threading.Lock()  # native(): the model's own id encoder, one call at a time
         self.ckpt_path = CKPT  # the model a saved session (session_files.py) belongs to
@@ -1047,8 +1078,10 @@ class Engine:
         self.lib_md5 = hashlib.md5(open(a.lib, "rb").read()).hexdigest()
         vision_np.LIB = os.path.abspath(a.lib)  # the image loops from this same library (not an STBL_* variable: those are the state's fingerprint)
         lib = self.lib = ctypes.CDLL(a.lib)
+        self.tiered_kv = backends.metal_kv(a.lib, lib, getattr(a, "backend", None), ctx=a.ctx)
         V, I, P, U64 = ctypes.c_void_p, ctypes.c_int, ctypes.POINTER, ctypes.c_uint64
-        sig = {"stbl_open": ([ctypes.c_char_p, I, I, ctypes.c_char_p, I], V), "stbl_vocab": ([V], I),
+        entry = getattr(a, "open_entry", "stbl_open")
+        sig = {entry: ([ctypes.c_char_p, I, I, ctypes.c_char_p, I], V), "stbl_vocab": ([V], I),
                "stbl_error": ([V], ctypes.c_char_p), "stbl_stats": ([V, P(U64), P(U64)], None),
                "stbl_step_n": ([V, V, I, V, V], I), "stbl_rollback": ([V, I], I), "stbl_draft": ([V, I, V, V], I),
                "stbl_draft_lazy": ([V], I), "stbl_draft_auto": ([V, I, V, V, ctypes.c_double, ctypes.c_double, ctypes.c_double], I),
@@ -1078,7 +1111,14 @@ class Engine:
         self.ctx, self.state_dir = a.ctx, a.state_dir
         self.budget, self.max_prefixes, self.prefix_min = int(a.session_budget_gib * GiB), a.max_prefixes, a.prefix_min
         disk = int(getattr(a, "session_disk_gib", 0) * GiB)
-        self.store = Sessions(self.budget, a.max_prefixes, session_files.Spill(os.path.join(a.state_dir, "sessions"), disk) if disk > 0 else None)
+        try:
+            spill = session_files.Spill(os.path.join(a.state_dir, "sessions"), disk) if disk > 0 else None
+        except OSError as e:
+            if not self.tiered_kv:
+                raise
+            log(f"session spill disabled ({e}), states past --session-budget-gib will be prefilled from history")
+            spill = None
+        self.store = Sessions(self.budget, a.max_prefixes, spill, self.tiered_kv)
         if self.store.spill is not None and self.store.spill.cleared[0]:
             n, size = self.store.spill.cleared
             log(f"removed {n} session state{'s' if n != 1 else ''} that server processes no longer running had pushed to disk "
@@ -1101,13 +1141,14 @@ class Engine:
         self.dev_keeps, dev_how = keeps_developer(self.E)                            # placed()
         err = ctypes.create_string_buffer(512)
         os.environ.setdefault("STBL_STATE_DIR", a.state_dir)  # the engine's calib.json goes beside the saved sessions
-        os.environ.update(image_load_env(CKPT, getattr(a, "parallel", 1)))  # read at the load (a model's image settings)
+        if backends.no_images(a.lib, getattr(a, "backend", None)) is None:
+            os.environ.update(image_load_env(CKPT, getattr(a, "parallel", 1)))  # read at the load (a model's image settings)
         self.fp, self.fp_detail = session_files.fingerprint(CKPT, os.environ)  # the weights and the switches the engine opens with
         self.keep_old_prefixes = bool(getattr(a, "keep_old_prefixes", False))
 
         def load():
             t0 = time.time()
-            m = lib.stbl_open(CKPT.encode(), a.ctx, 0, err, 512)
+            m = getattr(lib, entry)(CKPT.encode(), a.ctx, slots, err, 512)
             if not m:
                 sys.exit(f"stbl: {switches.told(err.value.decode())}")
             self.load_s = time.time() - t0
@@ -1117,6 +1158,15 @@ class Engine:
         self.draft = dsp not in ("", "0")  # the draft head loaded (core/engine_load.cu: STBL_DSPARK set and not 0)
         if self.draft:
             self.m = first_run(lib, self.m, self.tok, CKPT, load)  # (a first run measures here, before the server is ready)
+        if self.tiered_kv and backends.auto_tiered(self.ctx):
+            # A window just below the context limit can cost more than the resident state.
+            policy = lib.stbl_metal_kv_policy
+            policy.argtypes, policy.restype = [V, ctypes.POINTER(U64), ctypes.c_size_t], I
+            decision = (U64 * 2)()
+            if policy(self.m, decision, len(decision)) < 2 or decision[0] != 2:
+                lib.stbl_close(self.m)
+                sys.exit("stbl: the Metal library did not report the requested auto KV policy")
+            self.store.tiered_kv = self.tiered_kv = 0 < decision[1] < self.ctx
         self.vocab = lib.stbl_vocab(self.m)  # what is read of the model from here on: of the one opened last
         self.lazy = bool(lib.stbl_draft_lazy(self.m))
         self.screen = lib.stbl_head_screen_mode(self.m) == 1
@@ -1159,10 +1209,12 @@ class Engine:
     def pos(self):
         return self.lib.stbl_pos(self.m)
 
-    def save_state(self, sess=None):
+    def save_state(self, sess=None, *, buf=None):
         """The engine's state, in new memory. sess: as its next checkpoint, its last one let go of: in that one's block of memory when
         it fits there and fills half of it, else in a new block of twice its size, so that the next ones fit too (only the part
         written takes memory), or of just its size when twice is not to be had (that one is not written over)."""
+        if self.tiered_kv:
+            return self.save_tiered(buf)
         t0, room = time.time(), None
         if sess is not None:  # let go of first: a save that fails leaves no checkpoint. base: the block (none for one read from a file)
             room, sess.ckpt, sess.ckpt_shared = None if sess.ckpt_shared else getattr(sess.ckpt, "base", None), None, False
@@ -1179,10 +1231,39 @@ class Engine:
         self.counters["saves"] += 1
         return buf
 
+    def save_tiered(self, buf=None):
+        """Write to a reserved file mapping or an exact-size array within the remaining session budget."""
+        t0 = time.time()
+        n = self.lib.stbl_state_size(self.m)
+        if not n:
+            self.check(-1)
+        if buf is None:
+            if n > self.store.budget - self.stored_bytes():
+                raise MemoryError(f"{n}-byte state exceeds the remaining --session-budget-gib")
+            buf = np.empty(n, np.uint8)
+            addr = buf.ctypes.data
+        else:
+            if memoryview(buf).nbytes != n:
+                raise RuntimeError("engine state size changed during save")
+            # Only the address crosses the call. No exported view may keep a mapping open on a native error.
+            addr = ctypes.addressof(ctypes.c_ubyte.from_buffer(buf))
+        saved = self.check(self.lib.stbl_state_save(self.m, addr, n))
+        if saved != n:
+            raise RuntimeError(f"engine saved {saved} of {n} state bytes")
+        self.counters["state_save_s"] += time.time() - t0
+        self.counters["saves"] += 1
+        return buf
+
     def load_state(self, buf):
         t0 = time.time()
+        if self.tiered_kv:
+            self.reset()  # the sequence it replaces is saved or given up: its cold rows make way on the scratch disk
         try:
-            self.check(self.lib.stbl_state_load(self.m, buf.ctypes.data, buf.nbytes))
+            if self.tiered_kv and not isinstance(buf, np.ndarray):
+                addr, n = np.frombuffer(buf, np.uint8).ctypes.data, len(buf)
+            else:
+                addr, n = buf.ctypes.data, buf.nbytes
+            self.check(self.lib.stbl_state_load(self.m, addr, n))
         except RuntimeError:
             self.reset()  # SwitchFailed when it is the engine that takes no state, not this state that is refused
             raise
@@ -1422,6 +1503,44 @@ class Engine:
             kept.ckpt, kept.ckpt_ids, kept.ckpt_imgs, kept.marks = sess.ckpt, sess.ckpt_ids, sess.ckpt_imgs, sess.marks
             kept.ckpt_disk, kept.ckpt_shared, sess.ckpt_shared = file, True, True  # (a request may still go on with sess)
 
+    def snapshot(self, sess, kind, keep=None):
+        """Return (memory, disk). A missing optional snapshot costs a later prefill, a native engine error still fails the turn."""
+        if not self.tiered_kv:
+            return self.save_state(), None
+        n = self.lib.stbl_state_size(self.m)
+        if not n:
+            self.check(-1)
+        spill = self.store.spill
+        spillable = kind in ("state", "prompt checkpoint")
+        try:
+            # The incoming session is still live. Do not borrow its bytes until the load has succeeded.
+            if n <= self.store.budget and (spill or keep is None):
+                self.counters["dropped"] += self.store.trim(keep or sess, n)
+            if n <= self.store.budget - self.stored_bytes():
+                try:
+                    return self.save_state(), None
+                except MemoryError:
+                    if not (spillable and spill):
+                        raise
+            if not (spillable and spill):
+                why = " and session spill is disabled" if spillable else ""
+                raise OSError(f"{n} bytes exceed the remaining --session-budget-gib{why}")
+            self.counters["dropped"] += self.store.disk_room(n, keep, kind == "state", sess)
+            return None, spill.put_mapped(n, lambda buf: self.save_state(buf=buf))
+        except (OSError, MemoryError, OverflowError, ValueError) as e:
+            log(f"{sess.sid}: {kind} not saved ({str(e) or type(e).__name__}), will prefill from history")
+            return None, None
+
+    def checkpoint(self, sess, ids, imgs):
+        sess.ckpt_ids, sess.ckpt_imgs = ids, imgs
+        if not self.tiered_kv:
+            sess.ckpt = self.save_state(sess)
+            return
+        if sess.ckpt_disk:
+            self.store.spill.forget(sess, ("ckpt_disk",))
+        sess.ckpt = None
+        sess.ckpt, sess.ckpt_disk = self.snapshot(sess, "prompt checkpoint")
+
     def park(self, to=None, at_checkpoint=False):
         """The current sequence saved to its session, so that another can have the engine: session `to`, at_checkpoint as in switch_to
         (None: a new one). Past the memory budget it goes to disk before the other comes: its checkpoint, then its state. One the
@@ -1431,12 +1550,19 @@ class Engine:
         if s is None or self.sessions.get(s.sid) is not s:
             return
         spill, gone, had = self.store.spill, 0, s.ckpt is not None
-        if spill:
+        if spill and not self.tiered_kv:
             if to is not None:
                 spill.forget(to, ("disk",) if at_checkpoint else ("ckpt_disk",))  # (the file `to` does not go on from)
                 gone = to.state.nbytes if to.state is not None else 0  # (let go of in switch_to)
             self.counters["dropped"] += self.store.trim(to, max(self.lib.stbl_state_size(self.m) - gone, 0))
         try:
+            if self.tiered_kv:
+                s.state, s.disk = self.snapshot(s, "state", to)
+                if s.state is None and s.disk is None:
+                    self.counters["not_saved"] += 1
+                    self.lose(s)
+                    self.counters["dropped"] += s.sid not in self.sessions
+                return
             s.state = self.save_state()
         except Exception as e:  # (MemoryError too: what cannot be saved cannot make room)
             self.lose(s)
@@ -1446,6 +1572,28 @@ class Engine:
             if had and s.ckpt is None:  # its checkpoint did not fit: neither copy stays
                 self.counters["dropped"] += self.store.to_disk(s, to, 0)
             self.counters["dropped"] += self.store.trim(to, -gone)
+
+    def load_spill(self, sess, at_checkpoint):
+        """The file remains the retry copy if the engine itself cannot reset. A rejected image is replayed from history."""
+        spill = self.store.spill
+        try:
+            with session_files.mapped_state(sess.ckpt_disk if at_checkpoint else sess.disk) as buf:
+                self.load_state(buf)
+        except SwitchFailed:
+            raise
+        except (OSError, MemoryError, OverflowError, ValueError, RuntimeError) as e:
+            log(f"{sess.sid}: state from disk not used ({e}): fed again")
+            spill.counts["spill_lost"] += 1
+            self.reset()
+            if at_checkpoint:
+                sess.hist, sess.pending, sess.imgs = array("i"), [], []
+            else:  # every token is fed again, before what the turn adds (/v1/stbl/turn sends no more than that)
+                sess.pending = list(sess.hist)
+        else:
+            spill.counts["spill_loads"] += 1
+            if at_checkpoint:
+                sess.hist, sess.pending, sess.imgs = array("i", sess.ckpt_ids), [], list(sess.ckpt_imgs)
+        sess.state = None
 
     def switch_to(self, sess, at_checkpoint=False):
         """Makes sess's sequence the engine's (saving the current one first); a session without saved state starts empty.
@@ -1469,6 +1617,8 @@ class Engine:
         elif sess.state is not None and not at_checkpoint:
             self.load_state(sess.state)
             sess.state = None
+        elif self.tiered_kv and (sess.disk or at_checkpoint):
+            self.load_spill(sess, at_checkpoint)
         elif sess.disk or at_checkpoint:  # --session-disk-gib: from disk; gone (or refused): the conversation is fed whole again
             sess.state, buf = None, spill.take(sess, at_checkpoint)
             try:
@@ -1504,7 +1654,10 @@ class Engine:
         if fresh or old is None:
             if old is self.cur and old is not None:
                 self.cur = None
-            self.park()  # before old goes: if this fails, so does the request, and old is still there
+            if self.tiered_kv and old is not None:
+                self.park(old)  # do not evict the conversation being replaced if saving the other one fails
+            else:
+                self.park()  # before old goes: if this fails, so does the request, and old is still there
             return self.store.put(Session(sid))
         return self.store.put(old)
 
@@ -1530,7 +1683,10 @@ class Engine:
         t0 = time.time()
         self.prefill(prefix)
         sess.prefix_s = time.time() - t0
-        self.prefixes[key] = self.save_state()
+        buf, _ = self.snapshot(sess, "prefix")
+        if buf is None:
+            return ids[len(prefix):], "not saved"
+        self.prefixes[key] = buf
         self.counters["prefix_new"] += 1
         self.trim()
         return ids[len(prefix):], "new"
@@ -1659,17 +1815,18 @@ class Engine:
                     prev, t1, w1, ids_c = c, time.time(), self.waited(), sess.hist[:pos0] + array("i", feed[:c])
                     imgs_c = [x for x in all_imgs if x[0] + x[1] <= len(ids_c)]
                     if c == ckpt_at:
-                        sess.ckpt_ids, sess.ckpt_imgs = ids_c, imgs_c
-                        sess.ckpt = self.save_state(sess)
+                        self.checkpoint(sess, ids_c, imgs_c)
                     else:
-                        buf = self.save_state()
-                        sess.marks = sorted([mk for mk in sess.marks if mk[0] != ids_c] + [(ids_c, buf, imgs_c)], key=lambda mk: len(mk[0]))
-                        first, self.mark_s[1] = self.mark_s[1] is None, (buf.nbytes - self.mark_s[0]) / max(len(ids_c), 1)
+                        buf, _ = self.snapshot(sess, "message checkpoint")
+                        if buf is not None:
+                            sess.marks = sorted([mk for mk in sess.marks if mk[0] != ids_c] + [(ids_c, buf, imgs_c)], key=lambda mk: len(mk[0]))
+                            self.mark_n[0] += 1
+                        size = buf.nbytes if buf is not None else self.lib.stbl_state_size(self.m)
+                        first, self.mark_s[1] = self.mark_s[1] is None, (size - self.mark_s[0]) / max(len(ids_c), 1)
                         if first and self.mark_gap() == 0:
                             log(f"message checkpoints: none more are saved: --session-budget-gib {self.budget / GiB:g} leaves no room for "
                                 f"them at a {self.ctx}-token context; about {3 * (self.mark_s[0] + self.mark_s[1] * self.ctx) / GiB:.1f} "
                                 "GiB keeps one, more keeps them closer")
-                        self.mark_n[0] += 1
                     self.trim()
                     ck_s += time.time() - t1
                     sess.ckpt_wait += self.waited() - w1
@@ -1677,9 +1834,8 @@ class Engine:
             elif 0 < ckpt_at < len(feed):
                 self.prefill(feed[:ckpt_at])
                 t1, w1 = time.time(), self.waited()
-                sess.ckpt_ids = sess.hist[:pos0] + array("i", feed[:ckpt_at])
-                sess.ckpt_imgs = [x for x in all_imgs if x[0] + x[1] <= len(sess.ckpt_ids)]
-                sess.ckpt = self.save_state(sess)
+                ids_c = sess.hist[:pos0] + array("i", feed[:ckpt_at])
+                self.checkpoint(sess, ids_c, [x for x in all_imgs if x[0] + x[1] <= len(ids_c)])
                 self.trim()
                 ck_s, sess.ckpt_wait = time.time() - t1, self.waited() - w1
                 out = [prefill(feed[ckpt_at:])]
@@ -2102,6 +2258,8 @@ class Engine:
                 self.switch_to(sess, at)
                 ids, how = self.resume_feed(sess, full), ("resumed at message checkpoint" if isinstance(at, tuple) else
                                                           "resumed at checkpoint" if at else "resumed" if given else "resumed by tokens")
+                if self.tiered_kv and len(sess.pending) == len(sess.hist):  # nothing of it is in the engine (load_spill)
+                    how = "fresh"
                 self.mark_n[1] += isinstance(at, tuple)
             else:
                 sess = self.session(sid, True)
@@ -2135,8 +2293,9 @@ class Engine:
         new = [x for x in spans if x[0] >= len(sess.hist)]  # the images this turn feeds
         if [x[2] for x in sess.imgs + new] != [x[2] for x in spans]:  # the images the sequence holds and the prompt's
             raise RuntimeError(f"{sess.sid}: the sequence's images do not match the prompt's")
-        setup = time.time() - t_in - sess.prefix_s * (how == "fresh, prefix new") - (self.waited() - w_in)
-        out, st = self.turn(sess, ids, cap, emit, len(sess.hist) if how == "fresh, prefix new" else 0, ckpt_at, ch, alive, stopper, budget,
+        fed_before = len(sess.hist) if how in ("fresh, prefix new", "fresh, prefix not saved") else 0
+        setup = time.time() - t_in - (sess.prefix_s if fed_before else 0) - (self.waited() - w_in)
+        out, st = self.turn(sess, ids, cap, emit, fed_before, ckpt_at, ch, alive, stopper, budget,
                             marks, bool(req.get("stream")), new, imgs)
         setup += st["checkpoint_s"] - sess.ckpt_wait
         if st["stopped"] == "think_budget":
@@ -2252,7 +2411,20 @@ class Engine:
                     log(f"prefix snapshot {path} removed: it has no checksum (saved before snapshots were checked); the prefix is "
                         "prefilled again")
                     continue
-                buf = np.fromfile(path, np.uint8)
+                if self.tiered_kv:
+                    buf = None  # a previous rejected image is not charged to stored_bytes()
+                    try:
+                        with open(path, "rb") as src:
+                            size = os.fstat(src.fileno()).st_size
+                            if size > self.store.budget - self.stored_bytes():
+                                log(f"prefix snapshot {f} not used: {size} bytes exceed the remaining --session-budget-gib")
+                                continue
+                            buf = np.fromfile(src, np.uint8, count=size)
+                    except (OSError, MemoryError, OverflowError, ValueError) as e:
+                        log(f"prefix snapshot {f} not used: {e}")
+                        continue
+                else:
+                    buf = np.fromfile(path, np.uint8)
                 if session_files.sha256_of(buf) != sums[f[:-4]]:
                     session_files.remove_snapshot(path)
                     log(f"prefix snapshot {path} removed: it does not match its checksum; the prefix is prefilled again")
@@ -2300,9 +2472,13 @@ class Engine:
 
 
 def rss():
-    for line in open("/proc/self/status"):
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1]) * 1024
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:  # no procfs on macOS
+        pass
     return 0
 
 
@@ -3179,9 +3355,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.worked:
                     sess = eng.session(sid, bool(req.get("new")))
                     eng.switch_to(sess)
-                    if goes_on and not sess.hist:  # its file on disk could not be read
-                        eng.drop(sid)
+                # A stopped prefill or a lost tiered spill can leave all of hist pending for replay.
                 if goes_on and not (self.worked and sess.hist):
+                    if self.worked:
+                        eng.drop(sid)
                     return self.fail(404, f"no conversation {sid!r} with an engine state to go on from: send its ids from the start, with \"new\": true")
                 out, st = eng.turn(sess, [int(x) for x in req["ids"]], int(req.get("max_tokens") or 512))
                 log(f"{sid} turn {sess.turns}: {json.dumps(st)}")
@@ -3288,8 +3465,10 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"slot restore: {base}.state has no checksum (saved before saves were checked): restored as it is")
             if why:  # one of its two states left out
                 log(f"slot restore: {base}.state: {why}")
+            n_read = sum(int(b.nbytes) for b in (sess.state, sess.ckpt) if b is not None)
+            n_read += sum(d[1] for d in (sess.disk, sess.ckpt_disk) if d is not None)
             return self.reply(200, {"id_slot": sid, "filename": req["filename"], "n_restored": len(sess.hist) or len(sess.ckpt_ids),
-                                    "n_read": sum(int(b.nbytes) for b in (sess.state, sess.ckpt) if b is not None),
+                                    "n_read": n_read,
                                     "timings": {"restore_ms": round((time.time() - t0) * 1000, 3)}})
 
     def answered(self, fn, *a):
@@ -3709,16 +3888,17 @@ def main(prepare=None):
     ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--reserve", type=reserve_arg, metavar="GIB", help="GiB of memory left to other programs beyond the engine's "
                     "own headroom (default: STBL_GLOBAL_RESERVE_GIB, else enough to leave 15 GiB free in all; at --ctx 65536 that is "
-                    "a reserve of 10.75 GiB)")
+                    "a reserve of 10.75 GiB). Metal normally keeps its default slots. Above 32K, --kv-policy auto alone uses "
+                    "the engine's headroom and the session budget with no extra reserve.")
     ap.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0: all interfaces)")
     ap.add_argument("--port", type=int, default=8008)
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--prefill", choices=["exact", "fast"], help="how a prompt is computed: exact, bit for bit the "
                     "decode path (the default); fast, faster on long prompts, and the output can change (docs/prefill/fast.md)")
-    ap.add_argument("--headroom", type=float,
+    ap.add_argument("--headroom", type=backends.cache_gib,
                     help="GiB of memory left free when sizing the expert cache, in place of the engine's own headroom (--reserve adds to it)")
-    ap.add_argument("--cache-max-gib", type=float, help="upper bound of the expert cache")
-    ap.add_argument("--session-budget-gib", type=float, default=2.0, help="host memory for saved sessions and prefix snapshots")
+    ap.add_argument("--cache-max-gib", type=backends.cache_gib, help="upper bound of the expert cache")
+    ap.add_argument("--session-budget-gib", type=backends.cache_gib, default=2.0, help="host memory for saved sessions and prefix snapshots")
     ap.add_argument("--session-disk-gib", type=float, default=None,
                     help="disk in --state-dir for the sessions past --session-budget-gib, read back when they go on (default 16; 0: dropped; "
                          "with --parallel N above 1: dropped too, but one still in an idle slot loses only its checkpoint)")
@@ -3826,21 +4006,32 @@ def main(prepare=None):
         CKPT = use_model(a.model)
     NAMES = a.served_model_name or [os.path.basename(os.path.expanduser(a.model).rstrip("/"))]
     MODEL = NAMES[0]
+    # noswap may re-exec on Linux. A restarted process would mistake the defaults below for user limits.
+    run.noswap()
+    features = backends.given_features(a.parallel, a.prefill)
     if a.headroom is not None:
         os.environ["STBL_CACHE_HEADROOM_GIB"] = str(a.headroom)
     if a.cache_max_gib is not None:
         os.environ["STBL_CACHE_MAX_GIB"] = str(a.cache_max_gib)
-    reserve = apply_reserve(a.reserve, a.ctx, free=15)
-    os.environ.setdefault("STBL_CACHE_RESERVE_GIB", str(a.session_budget_gib))  # the saved sessions live in host memory
     Handler.api_key, Handler.heartbeat_s = a.api_key, a.heartbeat_s
     Handler.loopback = a.host == "localhost" or is_loopback(a.host)
     Handler.allow_hosts = frozenset(h.strip().lower() for h in a.allow_host)
     Handler.max_body, Handler.max_n, Handler.timeout = a.max_body_mib and int(a.max_body_mib * (1 << 20)), a.max_n, a.socket_timeout_s or None
     Handler.resp_store, Handler.strict_tools = responses_api.Store(a.responses_store), a.responses_strict_tools
     Handler.slot_dir, Handler.dev_mode = a.slot_save_path, a.server_dev_mode
-    run.noswap()  # out of swap, before the library opens (stblarge serve: done already)
     a.lib = backends.choose(a.lib, a.backend, a.model)
-    run.check_lib(a.lib, a.backend)  # before the port opens and anything is fetched
+    slots = backends.metal_expert_slots(a)
+    backends.apply_kv_policy(a.lib, a.kv_policy, a.backend)
+    engine = run.check_lib(a.lib, a.backend)  # before the port opens and anything is fetched
+    a.open_entry = backends.open_entry(a.lib, a.backend, engine, a.reserve, ctx=a.ctx, experts=slots,
+                                       session_budget=a.session_budget_gib)
+    backends.refuse_features(a.lib, a.backend, features)
+    # Automatic KV sizing alone should not spend the saved memory on an implicit 15 GiB headroom.
+    auto_only = (a.open_entry == "stbl_metal_open_with_limits" and backends.auto_tiered(a.ctx)
+                 and not any(backends.active_limit(k, float(os.environ[k]))
+                             for k in backends.CACHE_LIMIT_VARS if os.environ.get(k)))
+    reserve = apply_reserve(a.reserve, a.ctx, free=None if auto_only else 15)
+    os.environ.setdefault("STBL_CACHE_RESERVE_GIB", str(a.session_budget_gib))  # the saved sessions live in host memory
     run.raise_memlock()  # before any thread (stblarge serve: done already)
     Handler.trim = give_back()  # after noswap, which may run this process again
     if a.server_dev_mode:
@@ -3868,6 +4059,8 @@ def main(prepare=None):
         global CKPT
         try:
             if prepare is not None:
+                if hasattr(prepare, "backend"):
+                    prepare.backend = backends.row_of(a.lib, a.backend)
                 CKPT = prepare()
                 Handler.slow = getattr(prepare, "slow", None)
             set_prefill(a.prefill, CKPT)
@@ -3880,13 +4073,17 @@ def main(prepare=None):
             else:
                 eng = Engine(a)
         except BaseException as e:  # noqa: BLE001  (stbl_open failing exits with its reason)
+            if stop.is_set():  # shutdown cancelled preparation and owns the exit status
+                return
             log(f"load failed: {e}")
             os._exit(1)
         eng.t_start = time.time()
         Handler.eng = eng
         if not a.no_warm:
             threading.Thread(target=eng.warm, args=(stop,), daemon=True).start()
-        log(f"listening on {a.host}:{a.port}, reserve {reserve:.17g} GiB" + (f"; {Handler.slow}" if Handler.slow else ""))
+        fixed = a.open_entry == "stbl_open" and backends.row_of(a.lib, a.backend) is backends.METAL
+        kept = "not applied on Metal" if fixed else f"{reserve:.17g} GiB"
+        log(f"listening on {a.host}:{a.port}, reserve {kept}" + (f"; {Handler.slow}" if Handler.slow else ""))
     threading.Thread(target=load, daemon=True).start()
     log(f"port {a.host}:{a.port} open, loading the model (503 until it is ready)")
     httpd.serve_forever()
@@ -3899,6 +4096,9 @@ def main(prepare=None):
     with eng.exclusive(request=False):  # the request in progress finishes first
         n = eng.save_manifest()
         eng.save_prefixes()
+        if eng.tiered_kv:  # their files may hold all of --session-disk-gib: not left for the next start to remove
+            for sid in list(eng.sessions):
+                eng.drop(sid)
         log(f"exit: cache manifest {n} experts, {len(eng.prefixes)} prefix snapshots in {a.state_dir}")
         close_images(eng)
         eng.lib.stbl_close(eng.m)

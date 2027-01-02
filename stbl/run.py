@@ -2,7 +2,7 @@
 OUT.npz holds prompt_ids, ids, logits [token][vocab], text and passes (JSON).
 
 usage: run.py OUT.npz --prompt TEXT [--system TEXT] [--tokens N] [--ctx N] [--experts N] [--spec] [--reserve GIB]
-                  [--model DIR]
+                  [--model DIR] [--kv-policy resident|tiered|auto]
 The engine, the official tokenizer and the model's chat format (model_registry.py: stbl/models/<model_type>/) read the
 checkpoint directory (--model, else STBL_OFFICIAL, else the default model's, ~/models/DeepSeek-V4.1-Flash-1214). The
 prompt is fed layer by layer (stbl_prefill; from 64 tokens, STBL_PF_MIN) or, with STBL_PREFILL_LAYERWISE=0, 8 positions per forward. --spec decodes with the draft head (DeepSeek-V4.1: DSpark, the checkpoint's
@@ -71,7 +71,7 @@ def use_model(path):
 def check_lib(lib, backend=None):
     """Before a model is fetched, converted or loaded: the engine library is there and loads; else why, and what to do
     (SystemExit), in its backend's words (stbl/backends.py)."""
-    backends.check(lib, backend)
+    return backends.check(lib, backend)
 
 
 def raise_memlock():
@@ -236,7 +236,7 @@ def own_headroom(ctx):
 def reserve_arg(s):
     """--reserve's type: GiB, a finite number >= 0."""
     try:
-        v = float(s)
+        v = backends.cache_gib(s)
     except ValueError:
         v = math.nan
     if not (v >= 0 and math.isfinite(v)):
@@ -515,7 +515,9 @@ def main():
     ap.add_argument("--image", action="append", default=[], help="local image file path(s) for vision prefill (DeepSeek-V4.1)")
     ap.add_argument("--tokens", type=int, default=32)
     ap.add_argument("--ctx", type=int, default=4096)
-    ap.add_argument("--experts", type=int, default=0)  # 0: sized from free memory
+    ap.add_argument("--experts", type=int, default=0,
+                    help="a positive count fixes the expert cache size and overrides --reserve (default 0: automatic)")
+    backends.add_kv_policy(ap)
     ap.add_argument("--spec", action="store_true")
     ap.add_argument("--conf", default="auto",
                     help="--spec: verify drafts only while the draft head's confidence logit is >= this (at least one), or auto")
@@ -524,7 +526,6 @@ def main():
     ap.add_argument("--model", default=CKPT, help=f"official checkpoint directory (default: STBL_OFFICIAL or {CKPT})")
     a = ap.parse_args()
     use_model(a.model)
-    apply_reserve(a.reserve, a.ctx)
     auto = a.conf == "auto"
     a.conf = 0.0 if auto else float(a.conf)
     if a.spec:
@@ -566,9 +567,15 @@ def main():
         messages = ([{"role": "system", "content": a.system}] if a.system else []) + [{"role": "user", "content": a.prompt}]
         ids = fmt.encode_ids(messages, "chat", tok)
 
-    lib = ctypes.CDLL(backends.choose(model=CKPT))  # (STBL_BACKEND names one)
-    lib.stbl_open.restype = ctypes.c_void_p
-    lib.stbl_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    path = backends.choose(model=CKPT)  # (STBL_BACKEND names one)
+    backends.apply_kv_policy(path, a.kv_policy)
+    lib = ctypes.CDLL(path)
+    backends.metal_kv(path, lib)
+    entry = backends.open_entry(path, None, lib, a.reserve, ctx=a.ctx, experts=a.experts)
+    apply_reserve(a.reserve, a.ctx)
+    open_model = getattr(lib, entry)
+    open_model.restype = ctypes.c_void_p
+    open_model.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     lib.stbl_step.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
     lib.stbl_vocab.argtypes = [ctypes.c_void_p]
     lib.stbl_error.restype = ctypes.c_char_p
@@ -605,7 +612,7 @@ def main():
 
     def load():
         t0 = time.time()
-        m = lib.stbl_open(CKPT.encode(), a.ctx, a.experts, err, 512)
+        m = open_model(CKPT.encode(), a.ctx, a.experts, err, 512)
         if not m:
             sys.exit(f"stbl: {switches.told(err.value.decode())}")
         print(f"stbl: loaded in {time.time() - t0:.0f}s, prompt {len(ids)} tokens", flush=True)
@@ -767,11 +774,17 @@ def main():
             print(f"stbl: dsguess top {os.environ['STBL_DSGUESS']} layers {a0}-{min(a0 + 10, nl) - 1}: draft guesses {t[0]}, routed {t[1]}"
                   f" ({t[1] / max(t[0], 1):.0%}), covering {t[1] / max(t[2], 1):.0%} of {t[2]} routed; stale guesses {t[3]},"
                   f" routed {t[4]} ({t[4] / max(t[3], 1):.0%}); either covers {t[5] / max(t[2], 1):.0%}", flush=True)
-    if os.environ.get("STBL_PREFETCH", "5") not in ("", "0"):
+    if sys.platform == "darwin":
+        policy = "during cache fill" if os.environ.get("STBL_METAL_PREFETCH_FILL") == "1" else "in decode"
+    else:
+        top = os.environ.get("STBL_PREFETCH", "5")
+        policy = f"top {top}" if top not in ("", "0") else None
+    if policy:
         pf = (ctypes.c_uint64 * 4)()
         lib.stbl_prefetch(m, pf)
-        print(f"stbl: prefetch top {os.environ.get("STBL_PREFETCH", "5")}: issued {pf[0]}, routed and landed {pf[1]},"
-              f" routed while reading {pf[2]}, cancelled {pf[3]}", flush=True)
+        if pf[0] or policy != "in decode":  # Metal decides at open whether decode reads ahead
+            print(f"stbl: prefetch {policy}: issued {pf[0]}, routed and landed {pf[1]},"
+                  f" routed while reading {pf[2]}, cancelled {pf[3]}", flush=True)
     with open(a.out, "wb") as f:  # a file object: np.savez keeps the name as given
         np.savez(f, prompt_ids=np.array(ids, np.int64), ids=np.array(out_ids, np.int64), logits=np.stack(all_logits),
                  text=np.array(tok.decode(out_ids)), passes=np.array(json.dumps(pass_log)))

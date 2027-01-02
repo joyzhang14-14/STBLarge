@@ -1,8 +1,8 @@
 """stbl/backends.py, which engine library this machine uses, on stand-in directories of built libraries and stand-in probes:
 one library built, two, none, the one named not built or not usable, a backend that does not run the model, the order of
---lib, --backend and STBL_BACKEND, and the messages; stblarge doctor's engine line and a backend's own checks; the rows'
-fields. A second backend is a row added here (as a contributor adds one). No GPU, no engine, no network
-(python3 stbl/test_backends.py)."""
+--lib, --backend and STBL_BACKEND, and the messages; the entry points a Metal library must have with and without memory
+limits; stblarge doctor's engine line and a backend's own checks; the rows' fields. A second backend is a row added here (as
+a contributor adds one). No GPU, no engine, no network (python3 stbl/test_backends.py)."""
 
 import contextlib
 import io
@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -217,8 +219,9 @@ def stop(lib, backend=None):
         return str(e.code)
 
 
-ENV = dict(os.environ)
+ENV, HOST = dict(os.environ), backends.SYSTEM
 os.environ.update({"PATH": os.path.join(TMP, "no-tools"), "CUDA_HOME": os.path.join(TMP, "no-cuda")})
+backends.SYSTEM = "Linux"  # on a Mac, a library file with another backend's name counts as Metal's
 backends.nvidia_smi.cache_clear()
 s = stop(os.path.join(TMP, "none", "libstbl.so"))
 check("check: not built, CUDA's words and its nvcc", "is not built: build it with make -C" in (s or "") and "nothing was downloaded" in s
@@ -236,10 +239,129 @@ os.rename(bad, os.path.join(TMP, "bad", "libstbl-vulkan.so"))
 s = stop(os.path.join(TMP, "bad", "libstbl-vulkan.so"))
 check("check: a Vulkan library that does not load, its device here: build it again", "build it again on this machine, with make -C" in (s or "")
       and "/vk lib" in s, s)
-backends.BACKENDS[:] = list(ORIG)
+backends.BACKENDS[:], backends.SYSTEM = list(ORIG), HOST
 os.environ.clear()
 os.environ.update(ENV)
 backends.nvidia_smi.cache_clear()
+
+# ---- Metal: the entry points run and serve need, checked before a download
+
+
+class Exports:
+    """What ctypes.CDLL returns for a library with these entry points and no others."""
+
+    def __init__(self, names):
+        self.__dict__.update(dict.fromkeys(names, True))
+
+
+def preflight(names, lib=None, system="Darwin"):
+    """check()'s stop (None: it passes) on a library that exports names, its shaders found."""
+    keep = backends.SYSTEM, backends.ctypes.CDLL, os.environ.get("STBL_METAL_ROOT")
+    backends.SYSTEM, backends.ctypes.CDLL = system, lambda path: Exports(names)
+    os.environ["STBL_METAL_ROOT"] = HERE
+    try:
+        return stop(lib or os.path.join(HERE, "libstbl-metal-qwen4.dylib"))
+    finally:
+        backends.SYSTEM, backends.ctypes.CDLL = keep[:2]
+        os.environ.pop("STBL_METAL_ROOT")
+        if keep[2] is not None:
+            os.environ["STBL_METAL_ROOT"] = keep[2]
+
+
+NEED = set(backends.ENGINE_SYMBOLS)
+LEAF = {"stbl_draft_leaf", "stbl_rollback_path"}
+# An older Metal library: enough for run.py, not for the server.
+OLD = LEAF | {"stbl_open", "stbl_close", "stbl_step", "stbl_step_n", "stbl_prefill", "stbl_rollback", "stbl_draft", "stbl_draft_auto",
+              "stbl_draft_lazy", "stbl_draft_alt", "stbl_draft_stats", "stbl_leaf_stats", "stbl_vocab", "stbl_error", "stbl_stats",
+              "stbl_timing", "stbl_prefetch", "stbl_lookahead"}
+reinstall = f"install it again with make -C {backends.shlex.quote(HERE)}/metal/engine install"
+s = preflight(NEED)
+check("Metal: every required entry point and no optional one: passes", s is None, s)
+s = preflight(NEED | LEAF | {"stbl_logit_at", "stbl_top1", "stbl_sample_gpu"})
+check("Metal: the optional ones too: passes", s is None, s)
+for name in backends.ENGINE_SYMBOLS:
+    s = preflight(NEED - {name})
+    check(f"Metal without {name}: a stop that names it and how to install", f"without {name}, " in (s or "") and reinstall in s
+          and "nothing was downloaded" in s and "--lib" not in s, s)
+s = preflight(NEED | LEAF - {"stbl_rollback_path"})
+check("Metal with a leaf and no stbl_rollback_path: a stop", "without stbl_rollback_path, " in (s or ""), s)
+s = preflight(OLD, os.path.join(TMP, "one", "libstbl-metal-qwen4.dylib"))
+check("an older Metal library of another checkout: a stop with all it lacks, and the file to use after the install", s is not None
+      and all(name in s for name in NEED - OLD) and "stbl_head_screen_mode" in s and reinstall in s
+      and f"leave --lib out or name {os.path.join(HERE, 'libstbl-metal-qwen4.dylib')}" in s, s)
+s = preflight(set(), os.path.join(TMP, "one", "libstbl.so"), "Linux")
+check("CUDA: no entry point is looked at before the load", s is None, s)
+backends.SYSTEM, backends.ctypes.CDLL, keep = "Darwin", lambda path: Exports(OLD), (backends.SYSTEM, backends.ctypes.CDLL)
+s = doctor.Host().lib_error("libstbl-metal-qwen4.dylib")
+backends.SYSTEM, backends.ctypes.CDLL = keep
+check("doctor on that library: what it lacks", "stbl_head_screen_mode" in (s or ""), s)
+
+# ---- the memory limits a user gives, before a client adds its own defaults
+
+LIMITED = "stbl_metal_open_with_limits"
+ENV3 = {"STBL_CACHE_HEADROOM_GIB": "15", "STBL_CACHE_RESERVE_GIB": "2", "STBL_CACHE_MAX_GIB": "20"}
+
+
+def entry(lib="/x/custom.so", system="Darwin", names=NEED, env=None, ctx=32768, **kw):
+    with patch.object(backends, "SYSTEM", system), patch.dict(os.environ, env or {}, clear=True):
+        try:
+            return backends.open_entry(lib, None, Exports(names), ctx=ctx, **kw)
+        except SystemExit as e:
+            return str(e.code)
+
+
+for kw in ({}, {"reserve": 0.0}, {"session_budget": 2}, {"env": {"STBL_GLOBAL_RESERVE_GIB": "0"}},
+           {"reserve": 0.0, "env": {"STBL_GLOBAL_RESERVE_GIB": "4"}}, {"env": dict.fromkeys(ENV3, "")},
+           {"env": {"STBL_CACHE_RESERVE_GIB": "0", "STBL_CACHE_MAX_GIB": "0e9"}}):
+    check(f"Metal defaults, also on the older library: {kw}", entry(**kw) == entry(names=NEED | {LIMITED}, **kw) == "stbl_open")
+for kw in ({"reserve": 4.5}, {"env": {"STBL_GLOBAL_RESERVE_GIB": "4.5"}}, {"env": {"STBL_CACHE_HEADROOM_GIB": "0"}},
+           {"env": {"STBL_CACHE_RESERVE_GIB": "2"}}, {"env": {"STBL_CACHE_MAX_GIB": "20"}}, {"env": ENV3}):
+    s = entry(**kw)
+    check(f"Metal cache budget: {kw}", entry(names=NEED | {LIMITED}, **kw) == LIMITED)
+    check(f"Metal old library with {kw}: reinstall", LIMITED in s and "metal/engine install" in s, s)
+for key in ENV3:
+    for bad in ("-1", "nan", "inf", "3G", "0_0", str(2**34), "1e-325", "-1e-999"):
+        s = entry(names=NEED | {LIMITED}, env={key: bad})
+        check(f"invalid Metal budget: {key}={bad}", key in s and "GiB" in s, s)
+s = entry(names=NEED | {LIMITED}, env={"STBL_CACHE_MAX_GIB": "1e-10"})
+check("a positive cache cap cannot round to no limit", "smaller than one byte" in s, s)
+with contextlib.redirect_stderr(io.StringIO()) as log:
+    s = entry(reserve=4, experts=256)
+check("Metal: explicit slots override automatic sizing, also on an old library", s == "stbl_open" and "--experts" in log.getvalue())
+check("Metal: nonpositive expert count uses automatic sizing", entry(names=NEED | {LIMITED}, reserve=4, experts=-1) == LIMITED)
+check("Metal: expert count cannot wrap to zero", "--experts" in entry(reserve=4, experts=2**32))
+for ctx in (0, -1, 2**32 + 4096):
+    check(f"Metal: invalid or wrapped context {ctx}", "--ctx" in entry(reserve=4, ctx=ctx))
+got = [backends.given_features(**{"env": {}, **kw}) for kw in (
+    {}, {"parallel": 4, "prefill": "fast", "images": ["a.png"]}, {"env": {"STBL_PF_FAST": "2", "STBL_QW_LEAF": "1"}},
+    {"env": {"STBL_PF_FAST": "2"}, "prefill": "exact"}, {"env": {"STBL_PF_FAST": "0", "STBL_QW_LEAF": ""}})]
+check("the features given, which --prefill exact and values that turn one off are not",
+      got == [[], ["--parallel 4", "--prefill fast", "--image"], ["STBL_PF_FAST=2", "STBL_QW_LEAF=1"], [], []], got)
+for b in (CUDA, VK):
+    check(f"{b['label']} with a reserve keeps stbl_open", entry(b["lib"], "Linux", reserve=4, env=ENV3) == "stbl_open")
+
+# ---- the Metal device probe
+
+
+def probe(version):
+    """apple_gpu() on an arm64 Mac of this macOS version, from a directory that holds a ctypes.py of its own."""
+    d, here, keep = tree("planted"), os.getcwd(), (backends.SYSTEM, backends.platform)
+    with open(os.path.join(d, "ctypes.py"), "w") as f:
+        f.write("open('ran', 'w').close()\n")
+    backends.SYSTEM = "Darwin"
+    backends.platform = types.SimpleNamespace(machine=lambda: "arm64", mac_ver=lambda: (version, ("", "", ""), "arm64"))
+    os.chdir(d)
+    try:
+        return *backends.apple_gpu.__wrapped__(), os.path.exists("ran")
+    finally:
+        os.chdir(here)
+        backends.SYSTEM, backends.platform = keep
+
+
+found, detail, ran = probe("15.0")
+check("the probe imports nothing from the current directory", not ran and "macOS 15.0" in detail, (found, detail, ran))
+found, detail, ran = probe("14.7.1")
+check("macOS before 15 has no Metal Shading Language 3.2", not found and "needs macOS 15 or later" in detail, detail)
 
 # ---- stblarge doctor: the engine line, the picked backend's own lines
 
@@ -284,13 +406,47 @@ check("doctor on macOS with a Metal row: Metal's own checks, no io_uring or /pro
 code, r, names = doc(Host(tree("mac"), "Darwin", {}), (CUDA,))
 check("doctor on macOS without one: exit 2, nothing checked", code == 2 and r == {}, (code, r))
 
+QW = backends.METAL
+qwen, deepseek = "Qwen/Qwen4-35B-A3B", "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+d = tree("metal", QW["lib"], "libstbl.so")
+p = pick(d, Probes(**{QW["name"]: True}), rows=ORIG, system="Darwin", backend=QW["name"], model=qwen)
+check("Metal selects its own library", p.lib == os.path.join(d, "libstbl-metal-qwen4.dylib"), p.stop)
+p = pick(d, Probes(), rows=ORIG, system="Darwin", lib=os.path.join(d, QW["lib"]), backend="cuda", model=deepseek)
+check("--lib on macOS: naming CUDA cannot skip Metal's model check", p.lib is None and "qwen4_moe only" in p.stop, p.stop)
+p = pick(d, Probes(), rows=ORIG, system="Linux", lib=os.path.join(d, CUDA["lib"]), env={"STBL_BACKEND": QW["name"]}, model=deepseek)
+check("--lib on Linux: a Metal environment setting cannot restrict CUDA's models", p.row is CUDA and p.lib is not None, p.stop)
+d = tree("metal-unidentified", "libstbl.so")
+p = pick(d, Probes(**{QW["name"]: True}), rows=ORIG, system="Darwin", backend=QW["name"], model=qwen)
+check("Metal does not take CUDA's libstbl.so", p.lib is None and "install" in p.stop, p.stop)
+
+# Two Metal engines on one Mac, each with its own library and models, in either order of the rows.
+both = tree("metal-both", QW["lib"], MTL["lib"])
+probes = Probes(**{QW["name"]: True, "metal": True})
+for rows in ((CUDA, QW, MTL), (CUDA, MTL, QW)):
+    which = f"two Metal engines, {rows[1]['name']} first"
+    for model, row in ((qwen, QW), (deepseek, MTL)):
+        p = pick(both, probes, rows=rows, system="Darwin", model=model)
+        check(f"{which}, {model}: {row['name']}", p.row is row and p.lib == os.path.join(both, row["lib"]), p.stop)
+    p = pick(both, probes, rows=rows, system="Darwin", backend="metal", model=qwen)
+    check(f"{which}: --backend metal is not {QW['name']}", p.lib is None and "it runs deepseek_v41 only" in (p.stop or ""), p.stop)
+    keep, backends.SYSTEM, backends.BACKENDS[:] = backends.SYSTEM, "Darwin", list(rows)
+    try:
+        got = [backends.row_of(os.path.join(both, b["lib"]))["name"] for b in (QW, MTL)]
+        limits = entry(os.path.join(both, MTL["lib"]), reserve=4)
+        other = backends.row_of("/x/custom.dylib")
+    finally:
+        backends.SYSTEM, backends.BACKENDS[:] = keep, ORIG
+    check(f"{which}: a library is known by its file name", got == [QW["name"], "metal"], got)
+    check(f"{which}: the other one's library keeps its memory limits", limits == "stbl_open", limits)
+    check(f"{which}: a library of another name on macOS is no CUDA library", other is rows[1], other["name"])
+
 # ---- the rows: the fields a contributor fills in, the file names, the order
 need = {"name", "label", "system", "lib", "build", "device", "models", "probe", "doctor"}
 for b in backends.BACKENDS:
     check(f"row {b['name']}: every field", need <= set(b) and callable(b["probe"]) and callable(b["doctor"]), sorted(set(b)))
     want = "libstbl.so" if b["name"] == "cuda" else f"libstbl-{b['name']}" + (".dylib" if b["system"] == "Darwin" else ".so")
     check(f"row {b['name']}: its library is stbl/{want}", b["lib"] == want, b["lib"])
-order = ["cuda", "hip", "vulkan", "metal"]
+order = ["cuda", "hip", "vulkan", "metal", "metal-qwen4"]
 names = [b["name"] for b in backends.BACKENDS]
 check("rows in the order they are tried: CUDA, HIP, Vulkan (Metal: macOS)", names == [n for n in order if n in names], names)
 

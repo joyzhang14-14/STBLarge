@@ -93,9 +93,14 @@ def run_checks():
     on = {x: getattr(parsed(["run", "M", *x, "hi"]), "thinking", None) for x in ((), ("--thinking",), ("--think",))}
     check("run: --thinking, and --think as before", on == {(): False, ("--thinking",): True, ("--think",): True}, f"{on}")
     models = {("serve", "--revision", "r", "M", "--port", "8080"): "M", ("serve", "M", "--revision", "r"): "M",
+              ("serve", "--kv-policy", "auto", "--reserve", "4", "M"): "M", ("serve", "--kv-policy=tiered"): None,
+              ("run", "--kv-policy", "resident", "M", "-p", "q"): "M",
+              ("serve", "--experts", "512", "--reserve", "4", "M"): "M", ("serve", "--reserve", "4", "--ctx", "32768"): None,
+              ("serve", "--headroom", "6", "--cache-max-gib", "20", "M"): "M",
+              ("serve", "--session-budget-gib", "2", "--session-disk-gib", "3", "M"): "M",
               ("convert", "--revision", "r", "M"): "M", ("convert", "M", "--revision", "r"): "M", ("run", "-n", "4", "M", "-p", "q"): "M"}
     gm = {f: parsed(list(f)) for f in models}
-    check("every command: the model before or after options", all(getattr(g, "model", None) == models[f] for f, g in gm.items()),
+    check("every command: the model before or after options", all(isinstance(g, argparse.Namespace) and g.model == models[f] for f, g in gm.items()),
           f"{ {' '.join(f): getattr(g, 'model', g) for f, g in gm.items()} }")
     # an option no command has is refused, not taken for a longer one that begins like it (--model)
     import run
